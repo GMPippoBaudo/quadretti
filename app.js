@@ -1,7 +1,7 @@
 'use strict';
 /* Schermata principale, ripasso, timer, avvio. */
 
-const VERSION = 5;
+const VERSION = 6;
 /* Navigazione su hash semplice: #n-<id>, #ripasso, #cestino, #q-<id> */
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
 async function route() {
@@ -17,9 +17,9 @@ addEventListener('hashchange', route);
 $('#back').onclick = () => go(E.note?.nb && S.from === E.note.nb ? 'q-' + E.note.nb : 'note');
 
 async function createNote(o = {}, pages) {
-  const id = uid(), ps = (pages || [{ paper: pref.get('paper', 'quad') }]).map(p => ({ id: uid(), note: id, h: PH, bg: null, strokes: [], items: [], ...p }));
+  const id = uid(), ps = (pages || [blank(okSheet(o.sheet))]).map(p => ({ id: uid(), note: id, w: PW, h: PH, bg: null, strokes: [], items: [], ...p }));
   for (const p of ps) await DB.put('pages', p);
-  const n = { id, nb: S.view.k === 'nb' ? S.view.id : null, title: 'Nota del ' + dateIt(Date.now()), created: Date.now(), updated: Date.now(), paper: pref.get('paper', 'quad'), pages: ps.map(p => p.id), idx: Object.fromEntries(ps.map(p => [p.id, [...p.items.filter(i => i.k === 'text').map(i => i.text), p.txt || ''].join(' ').replace(/\s+/g, ' ')])), ...o };
+  const n = { id, nb: S.view.k === 'nb' ? S.view.id : null, title: 'Nota del ' + dateIt(Date.now()), created: Date.now(), updated: Date.now(), pages: ps.map(p => p.id), idx: Object.fromEntries(ps.map(p => [p.id, [...p.items.filter(i => i.k === 'text').map(i => i.text), p.txt || ''].join(' ').replace(/\s+/g, ' ')])), ...o };
   await DB.put('notes', n); S.notes.push(n);
   return n;
 }
@@ -47,9 +47,10 @@ function home() {
   });
   list.sort((a, b) => b.updated - a.updated);
   const due = liveCards().filter(c => isDue(c) && (!nb || c.nb === nb.id)).length;
-  $('#view').innerHTML = `<div class="head"><h1>${q ? 'Risultati' : v.k === 'trash' ? 'Cestino' : nb ? esc(nb.name) : 'Le tue note'}</h1>${nb && !q ? `<button class="ic" id="nbEdit" aria-label="Modifica quaderno">${icon('edit')}</button>` : ''}
+  $('#view').innerHTML = `<div class="head">${nb && !q ? `<button id="nbCover" aria-label="Modifica quaderno">${coverHtml(nb, false)}</button>` : ''}<h1>${q ? 'Risultati' : v.k === 'trash' ? 'Cestino' : nb ? esc(nb.name) : 'Le tue note'}</h1>${nb && !q ? `<button class="ic" id="nbEdit" aria-label="Modifica quaderno">${icon('edit')}</button>` : ''}
     ${v.k === 'trash' && list.length ? '<button class="btn bad" id="emptyT">Svuota cestino</button>' : ''}</div>
     ${due && !q && v.k !== 'trash' ? `<button id="dueBar"><b>${due}</b><span>${due === 1 ? 'carta' : 'carte'} da ripassare oggi</span><strong>Inizia</strong></button>` : ''}
+    ${v.k === 'all' && !q ? `<h2 class="sec">Quaderni</h2><div class="shelf">${S.nbs.map(b => `<a href="#q-${b.id}" draggable="false">${coverHtml(b)}<small>${plural(S.notes.filter(n => !n.trash && n.nb === b.id).length, 'nota', 'note')}</small></a>`).join('')}<button id="nbNew"><span>${icon('plus')}</span><small>Nuovo quaderno</small></button></div>${list.length ? '<h2 class="sec">Note recenti</h2>' : ''}` : ''}
     <div class="grid">${list.map(n => { const b = nbOf(n.nb), h = hit[n.id]; return `<article style="--c:${b ? b.color : '#8a93a8'}"><a href="#n-${n.id}" data-pid="${h?.pid || ''}"><div class="th">${n.thumb ? `<img src="${n.thumb}" alt="" loading="lazy">` : ''}</div>
       <h3>${esc(n.title || 'Senza titolo')}</h3>${h ? `<p class="hit">Pagina ${h.n}: ${esc(h.a)}<mark>${esc(h.m)}</mark>${esc(h.b)}</p>` : `<p>${b ? esc(b.name) + ', ' : ''}${dateIt(n.updated)}, ${plural(n.pages.length, 'pagina', 'pagine')}</p>`}</a>
       <button class="ic" data-m="${n.id}" aria-label="Azioni per ${esc(n.title)}">${icon('more')}</button></article>`; }).join('')}</div>
@@ -66,29 +67,16 @@ async function thumbs(list) {
 }
 $('#q').oninput = e => { S.q = e.target.value; if (S.view.k === 'review' && S.q) S.view = { k: 'all' }; clearTimeout(home.t); home.t = setTimeout(home, 120); };
 $('#newNote').onclick = async () => {
-  const cur = pref.get('paper', 'quad');
-  const v = await dialog('Che carta usi?', `<div class="papers">${Object.entries(PAPERS).map(([k, n]) => `<button data-v="${k}" aria-pressed="${k === cur}"><canvas data-p="${k}" width="180" height="230"></canvas>${n}</button>`).join('')}</div>`, null, d =>
-    $$('canvas', d).forEach(c => { const x = c.getContext('2d'), k = c.dataset.p === 'cornell' ? .2195 : .5; x.scale(k, k); drawPaper(x, c.dataset.p, c.dataset.p === 'cornell' ? 1045 : PH); }));
-  if (!v) return;
-  pref.set('paper', v);
-  const n = await createNote({ paper: v }, [{ paper: v }]); go('n-' + n.id);
+  const nb = S.view.k === 'nb' && nbOf(S.view.id);
+  let sh = nb?.sheet;
+  if (!sh) { sh = await askSheet('Nuova nota', pref.get('sheet', DEF), 'Crea nota'); if (!sh) return; pref.set('sheet', sh); }
+  const n = await createNote({ sheet: sh }, [blank(sh)]); go('n-' + n.id);
 };
 $('#impPdf').onclick = () => { pdfTarget = null; $('#fPdf').click(); };
 $('#openSide').onclick = () => $('#home').classList.add('open');
 $('#closeSide').onclick = () => $('#home').classList.remove('open');
 $('#main').addEventListener('pointerdown', e => { if ($('#home').classList.contains('open') && !e.target.closest('#openSide')) $('#home').classList.remove('open'); });
 
-async function editNb(b) {
-  const isNew = !b; b ||= { id: uid(), name: '', color: COLORS[S.nbs.length % COLORS.length], created: Date.now() };
-  let c = b.color;
-  const v = await dialog(isNew ? 'Nuovo quaderno' : 'Modifica quaderno', `<label class="fld">Nome<input id="nbName" value="${esc(b.name)}" placeholder="Es. Biologia" autocomplete="off"></label><div class="sws">${COLORS.map(k => `<button type="button" class="sw" data-c="${k}" style="--c:${k}" aria-label="Colore ${k}" aria-pressed="${k === c}"></button>`).join('')}</div>`,
-    [...(isNew ? [] : [{ t: 'Elimina', v: 'del', bad: 1 }]), { t: 'Salva', v: 'ok', pri: 1 }], d => {
-      $('#nbName').focus();
-      $('.sws', d).onclick = e => { const k = e.target.dataset.c; if (k) { c = k; $$('.sw', d).forEach(s => s.setAttribute('aria-pressed', s.dataset.c === k)); } };
-    });
-  if (v === 'ok') { b.name = $('#nbName').value.trim() || 'Senza nome'; b.color = c; if (isNew) S.nbs.push(b); await DB.put('notebooks', b); isNew ? go('q-' + b.id) : home(); }
-  if (v === 'del') await deleteNb(b);
-}
 /* Elimina un quaderno. Se contiene note chiede cosa farne; si può sempre annullare subito dopo. */
 async function deleteNb(b) {
   if (!b) return;
@@ -168,7 +156,8 @@ $('#view').onclick = async e => {
   const t = e.target, m = t.closest('[data-m]'), a = t.closest('a[data-pid]');
   if (a) { route.pid = a.dataset.pid || null; return; }
   if (t.closest('#dueBar')) return study(S.view.k === 'nb' ? S.view.id : null);
-  if (t.closest('#nbEdit')) return editNb(nbOf(S.view.id));
+  if (t.closest('#nbNew')) return editNb();
+  if (t.closest('#nbEdit,#nbCover')) return editNb(nbOf(S.view.id));
   if (t.closest('#emptyT')) { if (await confirmBad('Svuotare il cestino?', 'Note, audio e carte collegate vengono eliminati per sempre.', 'Svuota')) { for (const n of S.notes.filter(n => n.trash)) await wipe(n); home(); } return; }
   if (m) {
     const n = S.notes.find(x => x.id === m.dataset.m);
@@ -181,7 +170,7 @@ $('#view').onclick = async e => {
     if (v === 'res') { n.trash = 0; await DB.put('notes', n); home(); }
     if (v === 'kill' && await confirmBad('Eliminare per sempre?', 'Anche audio e carte collegate.', 'Elimina')) { await wipe(n); home(); }
     if (v === 'ren' && await dialog('Rinomina', `<label class="fld">Titolo<input id="rn" value="${esc(n.title)}" autocomplete="off"></label>`, [{ t: 'Salva', v: 'ok', pri: 1 }], () => $('#rn').select())) { n.title = $('#rn').value.trim(); await DB.put('notes', n); home(); }
-    if (v === 'dup') { const ps = (await Promise.all(n.pages.map(p => DB.get('pages', p)))).map(({ id, note, ...p }) => p); await createNote({ title: n.title + ' (copia)', nb: n.nb, paper: n.paper, thumb: n.thumb }, ps); home(); }
+    if (v === 'dup') { const ps = (await Promise.all(n.pages.map(p => DB.get('pages', p)))).map(({ id, note, ...p }) => p); await createNote({ title: n.title + ' (copia)', nb: n.nb, sheet: n.sheet, thumb: n.thumb }, ps); home(); }
   }
   const c = t.closest('[data-card]'); if (c) { await editCard(S.cards.find(k => k.id === c.dataset.card)); home(); }
   const dk = t.closest('[data-deck]'); if (dk) study(dk.dataset.deck || null, dk.dataset.all === '1');
@@ -310,7 +299,7 @@ async function seed() {
     tx(60, 696, 700, 34, B, 'Da ricordare'),
     tx(60, 740, 700, 26, B, 'Il mitocondrio produce energia sotto forma di ATP\ncon la respirazione cellulare. Il nucleo custodisce il DNA.\nI ribosomi (i puntini) costruiscono le proteine.'),
     tx(60, 880, 700, 26, G, 'Prova tu: cerchia il disegno con il lazo e scegli "Crea carta".')];
-  const nb = { id: uid(), name: 'Biologia', color: COLORS[2], created: Date.now() };
+  const nb = { id: uid(), name: 'Biologia', color: COLORS[2], cover: { k: 'foglie' }, sheet: DEF, created: Date.now() };
   await DB.put('notebooks', nb);
   const pid = uid(), n = await createNote({ title: 'La cellula (esempio)', nb: nb.id, paper: 'quad' }, [{ id: pid, paper: 'quad', strokes: s, items }]);
   for (const [q, a] of [['Che cosa produce il mitocondrio?', 'ATP, con la respirazione cellulare.'], ['Dove si trova il DNA in una cellula animale?', 'Nel nucleo, e in piccola parte nei mitocondri.'], ['Che cosa fanno i ribosomi?', 'Costruiscono le proteine.']])

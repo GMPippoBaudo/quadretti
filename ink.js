@@ -1,6 +1,6 @@
 'use strict';
 /* Disegno: tratti, carta, PDF, composizione delle pagine, riconoscimento forme, esportazione PDF.
-   Le coordinate sono in unità di pagina: larghezza sempre PW, altezza page.h (A4 = 1160). */
+   Le coordinate sono in unità di pagina: 820 unità = 210 mm. Le pagine senza page.w (versioni 1-5) sono larghe PW. */
 
 const PW = 820, PH = 1160, HAND = '"Patrick Hand", "Bradley Hand", cursive';
 const PAPERS = { quad: 'Quadretti', righe: 'Righe', punti: 'Punti', cornell: 'Cornell', bianca: 'Bianca' };
@@ -46,7 +46,8 @@ function seg(ctx, s, i) {
 }
 function penSetup(ctx, s) { ctx.strokeStyle = ctx.fillStyle = s.n === 'matita' ? grain(s.c, 1) : s.c; ctx.lineCap = ctx.lineJoin = 'round'; }
 function dot(ctx, s) { ctx.beginPath(); ctx.arc(s.p[0], s.p[1], s.w * (s.k === 'hi' ? .5 : s.n ? .55 * Math.max(.6, s.p[2]) : .55), 0, 7); ctx.fill(); }
-function drawStroke(ctx, s, alpha = 1) {
+function drawStroke(ctx, s, alpha = 1, page) {
+  if (page && s.k !== 'hi' && isDark(page)) s = { ...s, c: inkOn(s.c, page) };
   const n = s.p.length / 3, p = s.p;
   ctx.save(); penSetup(ctx, s);
   if (s.k === 'hi') {
@@ -74,24 +75,57 @@ function renderInk(ctx, page, scale, { dim, skip } = {}) {
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   const al = s => dim && s.t > dim.now && s.t <= dim.end ? .15 : 1;
-  for (const s of page.strokes) if (s.k !== 'hi' && !skip?.has(s.id)) drawStroke(ctx, s, al(s));
+  for (const s of page.strokes) if (s.k !== 'hi' && !skip?.has(s.id)) drawStroke(ctx, s, al(s), page);
   for (const s of page.strokes) if (s.k === 'hi' && !skip?.has(s.id)) drawStroke(ctx, s, al(s));
 }
 
-function drawPaper(ctx, kind, h) {
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, PW, h);
-  ctx.lineWidth = .8; ctx.strokeStyle = '#c3d1f0'; ctx.fillStyle = '#a9b9dd';
-  const line = (a, b, c, d) => { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); };
+/* Formati in millimetri; 820 unità = 210 mm, quindi quadretti e penne hanno la stessa misura su ogni foglio */
+const FORMATS = { A3: [297, 420], A4: [210, 297], A5: [148, 210], A6: [105, 148] };
+const COLS = {
+  bianco: ['#ffffff', 'Bianco'], avorio: ['#fdf6e6', 'Avorio'], giallo: ['#fff5b8', 'Giallo'], rosa: ['#fde7ec', 'Rosa'], azzurro: ['#e4f0fc', 'Azzurro'],
+  verde: ['#e4f4e4', 'Verde'], grigio: ['#eaecef', 'Grigio'], kraft: ['#dfc8a2', 'Kraft'], ardesia: ['#2d333c', 'Ardesia'], nero: ['#131418', 'Nero']
+};
+const colOf = p => p.bg ? 'bianco' : COLS[p.col] ? p.col : 'bianco';
+const paperHex = p => COLS[colOf(p)][0];
+const isDark = p => ['ardesia', 'nero'].includes(colOf(p));
+/* Sulla carta scura gli inchiostri scuri si schiariscono alla vista; il colore salvato non cambia */
+const inkMap = new Map();
+function inkOn(c, p) {
+  if (!isDark(p)) return c;
+  if (!inkMap.has(c)) {
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+    const s = d ? d / (1 - Math.abs(2 * l - 1)) : 0, h = !d ? 0 : mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    const L = s < .3 ? Math.max(l, .94 - l * .5) : Math.max(l, .7), C = (1 - Math.abs(2 * L - 1)) * (s < .3 ? s * .4 : Math.min(s, .9));
+    const f = n => { const k = (n + h * 2) % 12; return L - C / 2 * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+    inkMap.set(c, '#' + [f(0), f(8), f(4)].map(v => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0')).join(''));
+  }
+  return inkMap.get(c);
+}
+const wOf = p => p.w || PW;
+function sheetSize(sh) {
+  if (sh.fmt === 'schermo') { const a = Math.max(innerWidth, innerHeight), b = Math.min(innerWidth, innerHeight); return [Math.round(clamp(a - 32, 500, 1800)), Math.round(clamp(b - 152, 320, 1400))]; }
+  const [a, b] = (FORMATS[sh.fmt] || FORMATS.A4).map(v => Math.round(v * 820 / 210));
+  return sh.land ? [b, a] : [a, b];
+}
+function blank(sh) { const [w, h] = sheetSize(sh); return { paper: sh.paper, col: sh.col, fmt: sh.fmt, land: !!sh.land, w, h }; }
+/* Margini della carta, più stretti sui fogli piccoli */
+const rules = p => { const k = clamp(Math.min(wOf(p), p.h) / 820, .5, 1); return { k, top: Math.round(96 * k), left: Math.round(92 * k), cue: Math.round(232 * k), foot: Math.round(220 * k) }; };
+
+function drawPaper(ctx, p) {
+  const kind = p.bg ? 'bianca' : p.paper, w = wOf(p), h = p.h, dk = isDark(p), { k, top, left, cue, foot } = rules(p);
+  ctx.fillStyle = paperHex(p); ctx.fillRect(0, 0, w, h);
+  ctx.lineWidth = .8; ctx.strokeStyle = dk ? 'rgba(170,190,240,.24)' : 'rgba(50,95,205,.3)'; ctx.fillStyle = dk ? 'rgba(180,198,245,.45)' : 'rgba(50,85,170,.45)';
+  const red = dk ? 'rgba(255,130,145,.6)' : 'rgba(225,60,80,.55)', line = (a, b, c, d) => { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); };
   const g = 19.525, r = 31.24;
-  if (kind === 'quad') { for (let x = g; x < PW; x += g) line(x, 0, x, h); for (let y = g; y < h; y += g) line(0, y, PW, y); }
-  if (kind === 'punti') for (let x = g; x < PW; x += g) for (let y = g; y < h; y += g) { ctx.beginPath(); ctx.arc(x, y, 1.1, 0, 7); ctx.fill(); }
-  if (kind === 'righe') { for (let y = 96; y < h - 20; y += r) line(0, y, PW, y); ctx.strokeStyle = '#f0a3ad'; line(92, 0, 92, h); }
+  if (kind === 'quad') { for (let x = g; x < w; x += g) line(x, 0, x, h); for (let y = g; y < h; y += g) line(0, y, w, y); }
+  if (kind === 'punti') for (let x = g; x < w; x += g) for (let y = g; y < h; y += g) { ctx.beginPath(); ctx.arc(x, y, 1.1, 0, 7); ctx.fill(); }
+  if (kind === 'righe') { for (let y = top; y < h - 20; y += r) line(0, y, w, y); ctx.strokeStyle = red; line(left, 0, left, h); }
   if (kind === 'cornell') {
-    const b = h - 220;
-    for (let y = 96 + r; y < b - 10; y += r) line(232, y, PW, y);
-    ctx.strokeStyle = '#e8717f'; ctx.lineWidth = 1.4; line(0, 96, PW, 96); line(232, 96, 232, b); line(0, b, PW, b);
-    ctx.fillStyle = '#8490ad'; ctx.font = `17px ${HAND}`;
-    ctx.fillText('Argomento', 20, 30); ctx.fillText('Parole chiave e domande', 20, 122); ctx.fillText('Riassunto', 20, b + 26);
+    const b = h - foot;
+    for (let y = top + r; y < b - 10; y += r) line(cue, y, w, y);
+    ctx.strokeStyle = red; ctx.lineWidth = 1.4; line(0, top, w, top); line(cue, top, cue, b); line(0, b, w, b);
+    ctx.fillStyle = dk ? '#a9b4d0' : '#6f7b99'; ctx.font = `${Math.round(17 * Math.max(.75, k))}px ${HAND}`;
+    ctx.fillText('Argomento', 20 * k, 30 * k); ctx.fillText(k < .8 ? 'Domande' : 'Parole chiave e domande', 20 * k, top + 26 * k); ctx.fillText('Riassunto', 20 * k, b + 26 * k);
   }
 }
 
@@ -132,9 +166,9 @@ function freeAssets() {
 /* Sfondo di una pagina su un canvas nuovo: carta o PDF, poi le immagini */
 async function makeBg(page, scale) {
   const c = document.createElement('canvas'), x = c.getContext('2d');
-  c.width = Math.round(PW * scale); c.height = Math.round(page.h * scale);
+  c.width = Math.round(wOf(page) * scale); c.height = Math.round(page.h * scale);
   x.setTransform(scale, 0, 0, scale, 0, 0);
-  drawPaper(x, page.bg ? 'bianca' : page.paper, page.h);
+  drawPaper(x, page);
   if (page.bg) try {
     const pg = await (await pdfDoc(page.bg.a)).getPage(page.bg.n);
     const vw = pg.getViewport({ scale: 1 }).width;
@@ -170,12 +204,12 @@ async function composite(page, scale, tapes) {
   const c = await makeBg(page, scale), x = c.getContext('2d');
   x.setTransform(scale, 0, 0, scale, 0, 0); x.textBaseline = 'alphabetic';
   for (const it of page.items) if (it.k === 'text') {
-    x.font = `${it.s}px ${HAND}`; x.fillStyle = it.c;
+    x.font = `${it.s}px ${HAND}`; x.fillStyle = inkOn(it.c, page);
     wrapText(x, it.text, it.w).forEach((l, i) => x.fillText(l.trimEnd(), it.x, it.y + it.s * (.96 + i * 1.25)));
   }
   const ink = document.createElement('canvas'); ink.width = c.width; ink.height = c.height;
   renderInk(ink.getContext('2d'), page, scale);
-  x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'multiply'; x.drawImage(ink, 0, 0); x.globalCompositeOperation = 'source-over';
+  x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = isDark(page) ? 'source-over' : 'multiply'; x.drawImage(ink, 0, 0); x.globalCompositeOperation = 'source-over';
   ink.width = 0;
   x.setTransform(scale, 0, 0, scale, 0, 0);
   for (const it of page.items) if (it.k === 'tape' && (tapes ?? !it.open)) drawTape(x, it);
@@ -376,7 +410,7 @@ function alignWriting(strokes, page, amt, ref = {}) {
     const G = 19.525, R = 31.24; let to = base;
     if (ref.y !== undefined && Math.abs(ref.y - (base + k * (x0 - cx))) < H * .55) to = ref.y; // continua la riga già sistemata
     else if (!page.bg && (page.paper === 'quad' || page.paper === 'punti')) to = Math.round(base / G) * G;
-    else if (!page.bg && (page.paper === 'righe' || (page.paper === 'cornell' && cx > 232))) to = 96 + Math.round((base - 96) / R) * R;
+    else if (!page.bg && (page.paper === 'righe' || (page.paper === 'cornell' && cx > rules(page).cue))) { const t = rules(page).top; to = t + Math.round((base - t) / R) * R; }
     ref.y = to;
     for (const g of r) {
       const gx = (g.x + g.x2) / 2, line = base + k * (gx - cx), W = g.x2 - g.x;
@@ -426,8 +460,8 @@ async function buildPdf(pages, onPage) {
   const kids = [];
   for (const [i, pg] of pages.entries()) {
     onPage?.(i + 1);
-    const c = await composite(pg, 2, false), blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .88));
-    const jpg = new Uint8Array(await blob.arrayBuffer()), w = 595.28, h = +(w * pg.h / PW).toFixed(2), a = 3 + i * 3;
+    const c = await composite(pg, clamp(Math.sqrt(9e6 / (wOf(pg) * pg.h)), 1, 2), false), blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .88));
+    const jpg = new Uint8Array(await blob.arrayBuffer()), w = +(595.28 * wOf(pg) / PW).toFixed(2), h = +(595.28 * pg.h / PW).toFixed(2), a = 3 + i * 3;
     kids.push(`${a} 0 R`);
     obj(a, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${w} ${h}]/Resources<</XObject<</I ${a + 2} 0 R>>>>/Contents ${a + 1} 0 R>>`);
     const s = `q ${w} 0 0 ${h} 0 0 cm /I Do Q`;

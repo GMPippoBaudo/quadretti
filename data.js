@@ -87,6 +87,7 @@ function dialog(title, body, buttons, onOpen) {
   return new Promise(res => {
     const d = $('#dlg');
     if (d.open) d.close();
+    d.className = '';
     d.innerHTML = `<form method="dialog"><header><h2>${esc(title)}</h2><button type="button" class="ic" data-v="" aria-label="Chiudi">${icon('x')}</button></header><div class="body">${body}</div>` +
       (buttons?.length ? `<footer>${buttons.map(b => `<button type="${b.pri ? 'submit' : 'button'}" class="btn ${b.pri ? 'pri' : ''} ${b.bad ? 'bad' : ''}" data-v="${b.v}">${esc(b.t)}</button>`).join('')}</footer>` : '') + '</form>';
     let val = null;
@@ -165,18 +166,17 @@ async function readBackup(file) {
   if (j.app !== 'quadretti' || !j.data) throw new Error('formato');
   const okId = v => typeof v === 'string' && /^[a-z0-9]+$/i.test(v), hex = c => /^#[0-9a-f]{6}$/i.test(c);
   const D = Object.fromEntries(STORES.map(s => [s, (Array.isArray(j.data[s]) ? j.data[s] : []).filter(v => v && okId(v.id))]));
-  const skip = new Set(); let n = 0;
-  for (const b of D.notebooks) if (!nbOf(b.id)) await DB.put('notebooks', { ...b, color: hex(b.color) ? b.color : COLORS[0] });
+  const skip = new Set(), img = u => typeof u === 'string' && /^data:image\/(png|jpeg);base64,[a-z0-9+/=]+$/i.test(u) ? u : null; let n = 0;
+  for (const b of D.notebooks) if (!nbOf(b.id)) await DB.put('notebooks', { ...b, color: hex(b.color) ? b.color : COLORS[0], cover: b.cover?.k === 'foto' ? { k: 'foto', img: img(b.cover.img) } : { k: COVERS[b.cover?.k] ? b.cover.k : 'tinta' }, ...(b.sheet ? { sheet: okSheet(b.sheet) } : {}) });
   for (const a of D.assets) if (a.blob) await DB.put('assets', { ...a, blob: unb64(a.blob) });
   for (const v of D.notes) { const mine = S.notes.find(m => m.id === v.id); if (mine && mine.updated > v.updated) skip.add(v.id); }
   for (const p of D.pages) if (okId(p.note) && !skip.has(p.note)) {
     p.strokes = (p.strokes || []).filter(s => Array.isArray(s.p) && hex(s.c));
     p.items = (p.items || []).filter(i => okId(i.id) && ['text', 'img', 'tape'].includes(i.k)).map(i => ({ ...i, x: +i.x, y: +i.y, w: +i.w, h: +i.h || 0, s: +i.s || 24, c: hex(i.c) ? i.c : '#1b1f2e' }));
-    p.h = +p.h || 1160;
+    p.h = +p.h || 1160; p.w = +p.w || 820;
     await DB.put('pages', p);
   }
   for (const r of D.recs) if (r.blob && !skip.has(r.note)) await DB.put('recs', { ...r, blob: unb64(r.blob) });
-  const img = u => typeof u === 'string' && /^data:image\/(png|jpeg);base64,[a-z0-9+/=]+$/i.test(u) ? u : null;
   for (const c of D.cards) { const mine = S.cards.find(m => m.id === c.id); if (!mine || (mine.seen || 0) < (c.seen || 0)) await DB.put('cards', { ...c, qi: img(c.qi), ai: img(c.ai) }); }
   // Le note per ultime: se l'importazione si interrompe non restano note senza pagine
   for (const v of D.notes) if (!skip.has(v.id)) { await DB.put('notes', { ...v, thumb: img(v.thumb) }); n++; }

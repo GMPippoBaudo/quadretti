@@ -26,10 +26,10 @@ async function openNote(id, pid) {
   E.pages = new Map(ps.map(p => [p.id, p]));
   note.pages = note.pages.filter(p => E.pages.has(p));
   E.note = note; E.undo = []; E.redo = []; E.sel = null; E.dim = null;
-  if (!note.pages.length) note.pages = [newPage(note.paper || 'quad').id];
+  if (!note.pages.length) note.pages = [newPage().id];
   $('#home').hidden = true; $('#editor').hidden = false; $('#study').hidden = true;
   $('#title').value = note.title;
-  E.z = clamp((scroller.clientWidth - 32) / PW, .4, 1.5); E.fit = true;
+  E.z = fitZ(E.pages.get(pid) || E.pages.get(note.pages[0])); E.fit = true; E.dk = undefined;
   layout(); drawTools(); applyFinger();
   scroller.scrollTop = 0; scroller.scrollLeft = 0;
   if (pid) E.sh.get(pid)?.el.scrollIntoView({ block: 'start' });
@@ -52,13 +52,13 @@ async function closeNote() {
 }
 async function makeThumb(n, page) {
   try {
-    const c = await composite(page, .42, true);
+    const c = await composite(page, 360 / Math.max(wOf(page), page.h * .72), true);
     n.thumb = c.toDataURL('image/jpeg', .8);
     await DB.put('notes', n);
   } catch { }
 }
-function newPage(paper, extra = {}) {
-  const p = { id: uid(), note: E.note?.id, paper, h: PH, bg: null, strokes: [], items: [], ...extra };
+function newPage(o = {}) {
+  const p = { id: uid(), note: E.note?.id, ...blank(okSheet(E.note?.sheet)), bg: null, strokes: [], items: [], ...o };
   E.pages.set(p.id, p); E.dirty.add(p.id); saveSoon();
   return p;
 }
@@ -101,7 +101,7 @@ function layout() {
       el.innerHTML = '<div class="bg"></div><div class="txt"></div><canvas class="ink"></canvas><div class="tapes"></div><div class="over"></div>';
       s = { el, p: E.pages.get(id), ink: $('.ink', el), on: false }; E.sh.set(id, s);
     }
-    s.el.style.width = u(PW); s.el.style.height = u(s.p.h);
+    s.el.style.width = u(wOf(s.p)); s.el.style.height = u(s.p.h); s.el.style.setProperty('--paper', paperHex(s.p)); s.el.classList.toggle('dark', isDark(s.p)); $('.txt', s.el).style.width = wOf(s.p) + 'px';
     return s.el;
   });
   const add = document.createElement('button');
@@ -110,7 +110,7 @@ function layout() {
   pagesEl.replaceChildren(...els, add);
   els.forEach(e => io.observe(e));
 }
-const pxScale = p => Math.min(E.z * Math.min(devicePixelRatio || 1, 2), Math.sqrt(7e6 / (PW * p.h)));
+const pxScale = p => Math.min(E.z * Math.min(devicePixelRatio || 1, 2), Math.sqrt(7e6 / (wOf(p) * p.h)));
 function mount(s) { if (s.on) return; s.on = true; bg(s); ink(s); items(s); }
 function unmount(s) { if (!s.on) return; s.on = false; s.ink.width = s.ink.height = 0; const c = $('.bg canvas', s.el); if (c) { c.width = 0; c.remove(); } s.tok = null; }
 async function bg(s) {
@@ -122,12 +122,12 @@ async function bg(s) {
 }
 function ink(s, skip) {
   if (!s.on) return;
-  const k = pxScale(s.p), w = Math.round(PW * k), h = Math.round(s.p.h * k);
+  const k = pxScale(s.p), w = Math.round(wOf(s.p) * k), h = Math.round(s.p.h * k);
   if (s.ink.width !== w || s.ink.height !== h) { s.ink.width = w; s.ink.height = h; }
   s.k = k; renderInk(s.ink.getContext('2d'), s.p, k, { dim: E.dim, skip });
 }
 function items(s) {
-  $('.txt', s.el).innerHTML = s.p.items.filter(i => i.k === 'text').map(i => `<div data-id="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;font-size:${i.s}px;color:${i.c}">${esc(i.text)}</div>`).join('');
+  $('.txt', s.el).innerHTML = s.p.items.filter(i => i.k === 'text').map(i => `<div data-id="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;font-size:${i.s}px;color:${inkOn(i.c, s.p)}">${esc(i.text)}</div>`).join('');
   $('.tapes', s.el).innerHTML = s.p.items.filter(i => i.k === 'tape').map(i => `<i data-id="${i.id}" class="${i.open ? 'open' : ''}" style="left:${u(i.x)};top:${u(i.y)};width:${u(i.w)};height:${u(i.h)}"></i>`).join('');
 }
 const redrawAll = () => E.sh.forEach(s => { bg(s); ink(s); items(s); });
@@ -142,13 +142,15 @@ function pageLabel() {
   if (!E.note) return;
   $('#pageNo').textContent = `${curIdx() + 1} di ${E.note.pages.length}`;
   $('#zFit').textContent = Math.round(E.z * 100) + '%';
+  const dk = isDark(E.pages.get(E.note.pages[curIdx()])); if (dk !== E.dk) { E.dk = dk; drawTools(); }
 }
 scroller.addEventListener('scroll', () => { cancelAnimationFrame(pageLabel.f); pageLabel.f = requestAnimationFrame(pageLabel); }, { passive: true });
 
 function insertPage(at, src) {
   snap();
   const base = E.pages.get(E.note.pages[Math.max(0, at - 1)]);
-  const p = newPage(base?.bg ? E.note.paper || 'quad' : base?.paper || 'quad', src ? { paper: src.paper, h: src.h, bg: src.bg, txt: src.txt, strokes: src.strokes.map(s => ({ ...s, id: uid() })), items: src.items.map(i => ({ ...i, id: uid() })) } : {});
+  const like = src || base, geo = like && { w: wOf(like), h: like.h, paper: like.bg ? 'quad' : like.paper, col: like.col, fmt: like.fmt, land: like.land };
+  const p = newPage(src ? { ...geo, paper: src.paper, bg: src.bg, txt: src.txt, strokes: src.strokes.map(s => ({ ...s, id: uid() })), items: src.items.map(i => ({ ...i, id: uid() })) } : geo);
   E.note.pages = E.note.pages.toSpliced ? E.note.pages.toSpliced(at, 0, p.id) : [...E.note.pages.slice(0, at), p.id, ...E.note.pages.slice(at)];
   changed(p.id); layout(); E.sh.get(p.id).el.scrollIntoView({ block: 'start', behavior: 'smooth' }); pageLabel();
 }
@@ -156,10 +158,11 @@ async function pageMenu() {
   commitText(); clearSel();
   const i = curIdx(), n = E.note.pages.length, id = E.note.pages[i];
   const v = await dialog(`Pagina ${i + 1} di ${n}`, `<label class="fld">Vai alla pagina<input id="goto" type="number" inputmode="numeric" min="1" max="${n}" value="${i + 1}"></label>
-    <div class="menu"><button data-v="ins">${icon('plus')}Inserisci pagina dopo</button><button data-v="dup">${icon('copy')}Duplica pagina</button>
+    <div class="menu"><button data-v="ins">${icon('plus')}Inserisci pagina dopo</button><button data-v="dup">${icon('copy')}Duplica pagina</button><button data-v="sheet">${icon('notes')}Carta, colore e formato</button>
     ${i ? `<button data-v="up">${icon('undo')}Sposta prima</button>` : ''}${i < n - 1 ? `<button data-v="dn">${icon('redo')}Sposta dopo</button>` : ''}
     ${n > 1 ? `<button data-v="del" class="bad">${icon('trash')}Elimina pagina</button>` : ''}</div>`, [{ t: 'Vai', v: 'go', pri: 1 }]);
   if (v === 'go') E.sh.get(E.note.pages[clamp(+$('#goto').value || 1, 1, n) - 1])?.el.scrollIntoView();
+  if (v === 'sheet') sheetMenu();
   if (v === 'ins') insertPage(i + 1);
   if (v === 'dup') insertPage(i + 1, E.pages.get(id));
   if (v === 'up' || v === 'dn') { snap(); const a = [...E.note.pages], j = i + (v === 'up' ? -1 : 1);[a[i], a[j]] = [a[j], a[i]]; E.note.pages = a; changed(); layout(); E.sh.get(id).el.scrollIntoView(); }
@@ -167,23 +170,28 @@ async function pageMenu() {
 }
 
 /* Annulla e ripristina: tratti ed elementi sono immutabili, quindi basta conservare gli array */
-const state = pid => ({ pages: E.note.pages, pid, s: pid && E.pages.get(pid).strokes, i: pid && E.pages.get(pid).items });
+const GEO = ['w', 'h', 'paper', 'col', 'fmt', 'land'];
+const state = (pid, all) => { const p = pid && E.pages.get(pid); return { pages: E.note.pages, pid, s: p && p.strokes, i: p && p.items, g: p && GEO.map(k => p[k]), all: all?.map(id => state(id)) }; };
 function snap(pid) { E.undo.push(state(pid)); if (E.undo.length > 200) E.undo.shift(); E.redo = []; undoUi(); }
 function undoUi() { $('#undo').disabled = !E.undo.length; $('#redo').disabled = !E.redo.length; }
 function step(from, to) {
   commitText(); clearSel();
   const a = from.pop();
   if (!a) return;
-  to.push(state(a.pid));
-  if (a.pages !== E.note.pages) { E.note.pages = a.pages; layout(); }
-  if (a.pid) { const p = E.pages.get(a.pid); p.strokes = a.s; p.items = a.i; const s = E.sh.get(a.pid); if (s) { ink(s); items(s); bg(s); } }
-  changed(a.pid); undoUi(); pageLabel();
+  to.push(state(a.pid, a.all?.map(q => q.pid)));
+  let lay = a.pages !== E.note.pages; E.note.pages = a.pages;
+  const list = a.all || (a.pid ? [a] : []);
+  for (const q of list) { const p = E.pages.get(q.pid); p.strokes = q.s; p.items = q.i; GEO.forEach((k, n) => { if (p[k] !== q.g[n]) { p[k] = q.g[n]; lay = true; } }); changed(q.pid); }
+  if (lay) layout();
+  for (const q of list) { const s = E.sh.get(q.pid); if (s) { ink(s); items(s); bg(s); } }
+  if (lay && E.fit) setZoom(fitZ());
+  changed(); undoUi(); pageLabel();
 }
 const doUndo = () => step(E.undo, E.redo), doRedo = () => step(E.redo, E.undo);
 
 /* Zoom: durante il gesto si allunga il CSS, alla fine si ridisegna nitido */
 function setZoom(z, cx, cy) {
-  z = clamp(z, .35, 4);
+  z = clamp(z, .25, 4);
   const R = scroller.getBoundingClientRect(); cx ??= R.left + R.width / 2; cy ??= R.top + R.height / 2;
   let s, best = 1e9;
   E.sh.forEach(t => { const r = t.el.getBoundingClientRect(), d = cy < r.top ? r.top - cy : cy > r.bottom ? cy - r.bottom : 0; if (d < best) { best = d; s = t; } });
@@ -195,7 +203,7 @@ function setZoom(z, cx, cy) {
   pageLabel(); clearTimeout(setZoom.t);
   setZoom.t = setTimeout(() => E.sh.forEach(t => { bg(t); ink(t); }), 180);
 }
-const fitZ = () => clamp((scroller.clientWidth - 32) / PW, .35, 1.5);
+const fitZ = (p = E.pages.get(E.note.pages[curIdx()])) => clamp((scroller.clientWidth - 32) / wOf(p), .25, 2);
 $('#zIn').onclick = () => { E.fit = false; setZoom(E.z * 1.25); };
 $('#zOut').onclick = () => { E.fit = false; setZoom(E.z / 1.25); };
 $('#zFit').onclick = () => { E.fit = true; setZoom(fitZ()); };
@@ -268,7 +276,8 @@ pagesEl.addEventListener('pointerdown', e => {
   if (can) { try { el.setPointerCapture(e.pointerId); } catch { } }
   if (tool === 'pen' || tool === 'hi') {
     const o = pen(); clearTimeout(E.alT);
-    a.st = tool === 'hi' ? { id: uid(), k: 'hi', c: E.hiC, w: E.hiW, p: [x, y, .5], t: Date.now() } : { id: uid(), k: 'pen', n: E.nib, f: o.press / 100, c: E.penC, w: o.w, p: [x, y, 1], t: Date.now() };
+    a.c = tool === 'hi' ? E.hiC : E.penC;
+    a.st = tool === 'hi' ? { id: uid(), k: 'hi', c: E.hiC, w: E.hiW, p: [x, y, .5], t: Date.now() } : { id: uid(), k: 'pen', n: E.nib, f: o.press / 100, c: inkOn(E.penC, s.p), w: o.w, p: [x, y, 1], t: Date.now() };
     a.as = tool === 'hi' ? .5 : o.assist / 100; a.g2 = TOUCH[o.touch][1];
     const sb = tool === 'hi' ? .3 : o.stab / 100;
     a.stab = makeStab(sb, E.z); a.press = v => v.pointerType === 'pen' ? clamp(Math.pow(v.pressure || .1, a.g2), 0, 1) : .5;
@@ -282,7 +291,7 @@ function liveOn(s, hi) {
   const w = s.ink.width, h = s.ink.height;
   if (live.parentNode !== s.el) s.el.insertBefore(live, $('.over', s.el));
   live.width = w; live.height = h;
-  live.style.cssText = hi ? 'opacity:.42;mix-blend-mode:multiply' : '';
+  live.style.cssText = hi ? 'opacity:.42' + (isDark(s.p) ? '' : ';mix-blend-mode:multiply') : '';
   const g = live.getContext('2d'); g.setTransform(s.k, 0, 0, s.k, 0, 0);
   if (E.act) E.act.g = g;
   return g;
@@ -308,7 +317,7 @@ function moveAct(a, e) {
     if (Math.hypot(x - px, y - py) < 2) return;
     a.poly.push([x, y]); a.g.beginPath(); a.g.moveTo(px, py); a.g.lineTo(x, y); a.g.lineDashOffset = -(a.len || 0); a.g.stroke(); a.len = (a.len || 0) + Math.hypot(x - px, y - py);
   } else if (a.tool === 'tape' && a.moved) {
-    a.box = rect(a.x, a.y, clamp(x, 0, PW), clamp(y, 0, a.s.p.h));
+    a.box = rect(a.x, a.y, clamp(x, 0, wOf(a.s.p)), clamp(y, 0, a.s.p.h));
     if (!a.el) { a.el = document.createElement('i'); $('.tapes', a.s.el).append(a.el); }
     Object.assign(a.el.style, { left: u(a.box.x), top: u(a.box.y), width: u(a.box.w), height: u(a.box.h) });
   }
@@ -335,9 +344,10 @@ function endAct(e) {
       a.st = stabStroke(a.st, a.stab, .5 / E.z);
       a.st = a.st.n ? finishStroke(a.st, a.as) : smoothStroke(a.st, a.as);
     }
+    a.st = { ...a.st, c: a.c };
     snap(p.id); p.strokes = [...p.strokes, a.st];
     if (a.st.n && !a.shape && pen().align) queueAlign(a.s, a.st.id);
-    drawStroke(a.s.ink.getContext('2d'), a.st); liveOff(); changed(p.id);
+    drawStroke(a.s.ink.getContext('2d'), a.st, 1, p); liveOff(); changed(p.id);
   } else if (a.tool === 'era') { if (a.did) { E.undo.push(a.before); E.redo = []; undoUi(); changed(p.id); } }
   else if (a.poly) { liveOff(); if (a.poly.length > 3) lassoEnd(a); }
   else if (a.box && a.box.w > 8 && a.box.h > 8) { snap(p.id); p.items = [...p.items, { id: uid(), k: 'tape', ...a.box, open: false }]; items(a.s); changed(p.id); }
@@ -406,8 +416,8 @@ function erase(x, y) {
 
 /* Testo */
 function newText(s, x, y) {
-  snap(s.p.id);
-  const it = { id: uid(), k: 'text', x: r1(clamp(x, 8, PW - 120)), y: r1(Math.max(0, y - E.txtS * .6)), w: r1(Math.min(460, PW - 16 - clamp(x, 8, PW - 120))), s: E.txtS, c: E.penC, text: '' };
+  const W = wOf(s.p); snap(s.p.id);
+  const it = { id: uid(), k: 'text', x: r1(clamp(x, 8, W - 120)), y: r1(Math.max(0, y - E.txtS * .6)), w: r1(Math.min(460, W - 16 - clamp(x, 8, W - 120))), s: E.txtS, c: E.penC, text: '' };
   s.p.items = [...s.p.items, it]; items(s); editText(s, it.id, true);
 }
 function editText(s, id, fresh) {
@@ -435,7 +445,7 @@ function commitText() {
 function styleText(o) {
   const t = E.edit; if (!t) return;
   t.s.p.items = t.s.p.items.map(i => i.id === t.id ? { ...i, ...o } : i);
-  if (o.s) t.d.style.fontSize = o.s + 'px'; if (o.c) t.d.style.color = o.c;
+  if (o.s) t.d.style.fontSize = o.s + 'px'; if (o.c) t.d.style.color = inkOn(o.c, t.s.p);
   changed(t.s.p.id); t.d.focus();
 }
 
@@ -444,7 +454,7 @@ function lassoEnd(a) {
   const st = a.s.p.strokes.filter(t => { let n = 0; for (let i = 0; i < t.p.length; i += 3) if (inPoly(t.p[i], t.p[i + 1], a.poly)) n++; return n * 3 >= t.p.length * .5; });
   const it = a.s.p.items.filter(i => { const b = i.k === 'text' ? textBox(a.s, i) : i; return inPoly(b.x + b.w / 2, b.y + b.h / 2, a.poly) || (i.k === 'text' && inPoly(b.x + 20, b.y + b.h / 2, a.poly)); });
   const xs = a.poly.map(q => q[0]), ys = a.poly.map(q => q[1]);
-  const area = rect(clamp(Math.min(...xs), 0, PW), clamp(Math.min(...ys), 0, a.s.p.h), clamp(Math.max(...xs), 0, PW), clamp(Math.max(...ys), 0, a.s.p.h));
+  const W = wOf(a.s.p), area = rect(clamp(Math.min(...xs), 0, W), clamp(Math.min(...ys), 0, a.s.p.h), clamp(Math.max(...xs), 0, W), clamp(Math.max(...ys), 0, a.s.p.h));
   if (st.length || it.length) select(a.s, st.map(t => t.id), it.map(i => i.id), area);
   else if (area.w > 30 && area.h > 20) select(a.s, [], [], area); // area di un PDF: utile per le carte
 }
@@ -459,7 +469,7 @@ function select(s, st, it, area) {
   E.sel = { s, st: new Set(st), it: new Set(it), box, area: area || box };
   const o = $('.over', s.el), top = box.y * E.z > 64;
   o.innerHTML = `<div class="sel" style="left:${u(box.x)};top:${u(box.y)};width:${u(box.w)};height:${u(box.h)}">${empty ? '' : '<b class="grip" aria-hidden="true"></b>'}</div>
-    <div class="selbar" style="left:${u(clamp(box.x + box.w / 2, 190 / E.z, Math.max(190 / E.z, PW - 190 / E.z)))};top:${u(top ? box.y : box.y + box.h)};transform:translate(-50%,${top ? 'calc(-100% - 10px)' : '18px'})">
+    <div class="selbar" style="left:${u(clamp(box.x + box.w / 2, 190 / E.z, Math.max(190 / E.z, wOf(s.p) - 190 / E.z)))};top:${u(top ? box.y : box.y + box.h)};transform:translate(-50%,${top ? 'calc(-100% - 10px)' : '18px'})">
     <button data-a="card">${icon('cards')}Crea carta</button>${st.length ? `<button data-a="fix">${icon('magic')}Abbellisci</button>` : ''}${empty ? '' : `<button data-a="dup" aria-label="Duplica">${icon('copy')}</button><button data-a="del" aria-label="Elimina">${icon('trash')}</button>`}</div>`;
 }
 function clearSel() { if (!E.sel) return; $('.over', E.sel.s.el).innerHTML = ''; E.sel = null; liveOff(); }
@@ -477,7 +487,7 @@ pagesEl.addEventListener('click', async e => {
   }
   if (b.dataset.a === 'card') {
     const pad = 8, a = q.st.size + q.it.size ? { x: Math.min(q.box.x, q.area.x), y: Math.min(q.box.y, q.area.y), x2: Math.max(q.box.x + q.box.w, q.area.x + q.area.w), y2: Math.max(q.box.y + q.box.h, q.area.y + q.area.h) } : { ...q.area, x2: q.area.x + q.area.w, y2: q.area.y + q.area.h };
-    const x = clamp(a.x - pad, 0, PW), y = clamp(a.y - pad, 0, p.h), box = { x, y, w: clamp(a.x2 + pad, 0, PW) - x, h: clamp(a.y2 + pad, 0, p.h) - y };
+    const W = wOf(p), x = clamp(a.x - pad, 0, W), y = clamp(a.y - pad, 0, p.h), box = { x, y, w: clamp(a.x2 + pad, 0, W) - x, h: clamp(a.y2 + pad, 0, p.h) - y };
     const hasTape = p.items.some(i => i.k === 'tape' && i.x < box.x + box.w && i.x + i.w > box.x && i.y < box.y + box.h && i.y + i.h > box.y);
     clearSel();
     const ai = await crop(p, box, false), qi = hasTape ? await crop(p, box, true) : null;
@@ -507,7 +517,7 @@ pagesEl.addEventListener('pointerdown', e => {
   let on = false;
   const start = () => {
     on = true; ink(q.s, q.st);
-    const g = liveOn(q.s); p.strokes.forEach(t => { if (q.st.has(t.id)) drawStroke(g, t); });
+    const g = liveOn(q.s); p.strokes.forEach(t => { if (q.st.has(t.id)) drawStroke(g, t, 1, p); });
   };
   const mv = v => {
     if (!on) start();
@@ -579,7 +589,7 @@ function togglePen(on = $('#penPanel').hidden) { $('#penPanel').hidden = !on; if
 function setTool(t) { if (t === 'pen' && E.tool === 'pen') return togglePen(); $('#penPanel').hidden = true; commitText(); clearSel(); E.tool = t; drawTools(); }
 function drawTools() {
   $('#toolset').innerHTML = TOOLS.map(([k, n, key]) => `<button data-t="${k}" aria-pressed="${E.tool === k}" title="${n} (${key})">${icon(k)}<span>${n}</span></button>`).join('');
-  const sw = (list, cur) => list.map(c => `<button class="sw" data-c="${c}" style="--c:${c}" aria-label="Colore ${c}" aria-pressed="${c === cur}"></button>`).join('');
+  const ds = E.dk ? { col: 'nero' } : {}, sw = (list, cur) => list.map(c => `<button class="sw" data-c="${c}" style="--c:${list === INKS ? inkOn(c, ds) : c}" aria-label="Colore ${c}" aria-pressed="${c === cur}"></button>`).join('');
   const ws = (list, cur, k) => list.map(([w, n]) => `<button class="wd" data-w="${w}" aria-label="${n}" aria-pressed="${w === cur}"><i style="${k === 'era' ? `width:${w + 4}px;height:${w + 4}px` : `width:22px;height:${Math.max(1.5, k === 'hi' ? w / 2 : w)}px`}"></i></button>`).join('');
   const t = E.tool, custom = () => `<label class="sw cust" style="--c:${E.cust || '#fff'}" aria-label="Altro colore" aria-pressed="${E.penC === E.cust}"><input type="color" id="cust" value="${E.cust || '#0a7e9e'}">${E.cust ? '' : icon('plus')}</label>`;
   $('#opts').innerHTML =
@@ -620,21 +630,44 @@ addEventListener('keydown', e => {
   const t = TOOLS.find(t => t[2].toLowerCase() === k); if (t) setTool(t[0]);
 });
 
+/* Cambia carta, colore e formato di una pagina o di tutta la nota. Se il foglio nuovo è più piccolo il contenuto si riduce per starci. */
+async function sheetMenu() {
+  const cur = E.pages.get(E.note.pages[curIdx()]), many = E.note.pages.filter(id => !E.pages.get(id).bg);
+  if (!many.length) { toast('Le pagine importate da un PDF mantengono il loro formato.'); return; }
+  let all = many.length > 1;
+  const from = cur.bg ? E.pages.get(many[0]) : cur;
+  const p = askSheet('Carta, colore e formato', from, 'Applica', many.length > 1 ? `<div class="opt"><span>Applica a</span><div class="seg two" id="shAll"><button type="button" data-all="1" aria-pressed="true">Tutta la nota</button>${cur.bg ? '' : '<button type="button" data-all="" aria-pressed="false">Solo questa pagina</button>'}</div></div>` : '');
+  const seg = $('#shAll'); if (seg) seg.onclick = e => { const k = e.target.dataset.all; if (k === undefined) return; all = !!k; $$('button', seg).forEach(b => b.setAttribute('aria-pressed', b === e.target)); };
+  const sh = await p; if (!sh) return;
+  const ids = all ? many : [from.id], here = E.note.pages[curIdx()];
+  E.undo.push(state(null, ids)); E.redo = []; undoUi();
+  if (all) E.note.sheet = sh;
+  for (const id of ids) {
+    const q = E.pages.get(id), n = blank(sh); let x = 0, y = 0;
+    if (sh.fmt === q.fmt && sh.land === !!q.land && sh.fmt === 'schermo') { n.w = q.w; n.h = q.h; }
+    q.strokes.forEach(t => { const b = bounds(t); x = Math.max(x, b.x2 + t.w); y = Math.max(y, b.y2 + t.w); });
+    q.items.forEach(i => { x = Math.max(x, i.x + (i.k === 'text' ? Math.min(i.w, i.text.length * i.s * .45) : i.w)); y = Math.max(y, i.y + (i.h || i.s * 1.25 * i.text.split('\n').length)); });
+    const k = Math.min(1, x > n.w ? (n.w - 10) / x : 1, y > n.h ? (n.h - 10) / y : 1);
+    if (k < 1) { const m = xf({ dx: 0, dy: 0, k }, { x: 0, y: 0 }); q.strokes = q.strokes.map(m.st); q.items = q.items.map(m.it); }
+    Object.assign(q, n); changed(id);
+  }
+  layout(); E.fit = true; setZoom(fitZ(E.pages.get(here))); redrawAll(); E.sh.get(here)?.el.scrollIntoView({ block: 'start' }); pageLabel(); drawTools();
+}
+
 /* Menu della nota */
 $('#more').onclick = async () => {
   commitText(); clearSel();
   const n = E.note, v = await dialog('Nota', `<div class="menu">
     <button data-v="img">${icon('plus')}Aggiungi immagine o foto</button><button data-v="pdf">${icon('pdf')}Aggiungi pagine da un PDF</button>
-    <button data-v="out">${icon('save')}Esporta in PDF</button></div>
-    <label class="fld">Carta<select id="mPaper">${Object.entries(PAPERS).map(([k, l]) => `<option value="${k}" ${k === (n.paper || 'quad') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <button data-v="sheet">${icon('notes')}Carta, colore e formato</button><button data-v="out">${icon('save')}Esporta in PDF</button></div>
     <label class="fld">Quaderno<select id="mNb"><option value="">Nessuno</option>${S.nbs.map(b => `<option value="${b.id}" ${b.id === n.nb ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
     <label class="chk"><input type="checkbox" id="mFing" ${E.finger ? 'checked' : ''}>Disegna anche con il dito</label>`, [{ t: 'Fatto', v: 'ok', pri: 1 }], d => {
-    $('#mPaper').onchange = e => { n.paper = e.target.value; n.pages.forEach(id => { const p = E.pages.get(id); if (!p.bg) { p.paper = n.paper; E.dirty.add(id); } }); changed(); redrawAll(); };
     $('#mNb').onchange = e => { n.nb = e.target.value || null; S.cards.filter(c => c.note === n.id).forEach(c => { c.nb = n.nb; DB.put('cards', c); }); changed(); };
     $('#mFing').onchange = e => { E.finger = e.target.checked; pref.set('finger', E.finger); pref.set('fingerSet', true); applyFinger(); };
   });
   if (v === 'img') $('#fImg').click();
   if (v === 'pdf') { pdfTarget = n.id; $('#fPdf').click(); }
+  if (v === 'sheet') sheetMenu();
   if (v === 'out') exportPdf();
 };
 async function exportPdf() {
@@ -653,8 +686,8 @@ $('#fImg').onchange = async e => {
     c.width = im.width * k; c.height = im.height * k; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
     const png = f.type === 'image/png' && f.size < 1.5e6, blob = await new Promise(r => c.toBlob(r, png ? 'image/png' : 'image/jpeg', .85));
     const id = uid(); await DB.put('assets', { id, blob });
-    const s = E.sh.get(E.note.pages[curIdx()]), p = s.p, sc = Math.min(520 / c.width, 600 / c.height, 1), w = c.width * sc, h = c.height * sc;
-    const y = clamp((scroller.getBoundingClientRect().top + 90 - s.el.getBoundingClientRect().top) / E.z, 40, Math.max(40, p.h - h - 20)), it = { id: uid(), k: 'img', a: id, x: r1((PW - w) / 2), y: r1(y), w, h };
+    const s = E.sh.get(E.note.pages[curIdx()]), p = s.p, sc = Math.min(wOf(p) * .63 / c.width, p.h * .55 / c.height, 1), w = c.width * sc, h = c.height * sc;
+    const y = clamp((scroller.getBoundingClientRect().top + 90 - s.el.getBoundingClientRect().top) / E.z, 40, Math.max(40, p.h - h - 20)), it = { id: uid(), k: 'img', a: id, x: r1((wOf(p) - w) / 2), y: r1(y), w, h };
     snap(p.id); p.items = [...p.items, it]; await bg(s); changed(p.id); setTool('lasso'); select(s, [], [it.id]);
   } catch { toast('Immagine non leggibile.'); }
 };
@@ -672,12 +705,12 @@ $('#fPdf').onchange = async e => {
       if (i % 10 === 1) toast(`Importo pagina ${i} di ${doc.numPages}`);
       const pg = await doc.getPage(i), vp = pg.getViewport({ scale: 1 });
       const tc = await pg.getTextContent().catch(() => ({ items: [] }));
-      pages.push({ h: Math.round(PW * vp.height / vp.width), bg: { a, n: i }, txt: tc.items.map(t => t.str + (t.hasEOL ? ' ' : '')).join('').replace(/\s+/g, ' ') });
+      pages.push({ w: PW, h: Math.round(PW * vp.height / vp.width), bg: { a, n: i }, txt: tc.items.map(t => t.str + (t.hasEOL ? ' ' : '')).join('').replace(/\s+/g, ' ') });
     }
     doc.destroy();
     await DB.put('assets', { id: a, blob });
     if (target && E.note?.id === target) {
-      snap(); const ps = pages.map(p => newPage('bianca', p)); E.note.pages = [...E.note.pages, ...ps.map(p => p.id)]; changed(); layout(); E.sh.get(ps[0].id).el.scrollIntoView();
+      snap(); const ps = pages.map(p => newPage({ paper: 'bianca', col: 'bianco', ...p })); E.note.pages = [...E.note.pages, ...ps.map(p => p.id)]; changed(); layout(); E.sh.get(ps[0].id).el.scrollIntoView();
     } else {
       const n = await createNote({ title: f.name.replace(/\.pdf$/i, '') }, pages.map(p => ({ paper: 'bianca', ...p })));
       go('n-' + n.id);

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Quadretti</title>
+<meta name="claude:search" content="Quadretti is an Italian note-taking and study app for iPad and Apple Pencil. People handwrite on squared, lined, dotted or Cornell paper, annotate PDFs, hide answers under strips of tape, record a lesson in sync with their ink and review flashcards with spaced repetition. White squared paper, biro blue and highlighter yellow. Similar to GoodNotes, Notability and Anki.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#2340c4">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Quadretti">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="home">
+  <aside id="side">
+    <div class="brand"><b>Quadretti</b><button id="closeSide" class="ic" aria-label="Chiudi menu" data-i="x"></button></div>
+    <nav id="nav" aria-label="Sezioni"></nav>
+    <div class="sidehead"><h2>Quaderni</h2><button id="addNb" class="ic" aria-label="Nuovo quaderno" data-i="plus"></button></div>
+    <nav id="nbs" aria-label="Quaderni"></nav>
+    <section id="timer" aria-label="Timer di studio">
+      <div><span id="tMode">Concentrazione</span><strong id="tLeft">25:00</strong></div>
+      <div class="row"><button id="tGo">Avvia</button><button id="tReset" class="ic" aria-label="Azzera timer" data-i="undo"></button></div>
+      <small id="tDay"></small>
+    </section>
+    <button id="backup" class="plain"><span data-i="save"></span><span>Backup<small id="bkInfo"></small></span></button>
+    <claude-share></claude-share>
+  </aside>
+  <main id="main">
+    <header id="top">
+      <button id="openSide" class="ic" aria-label="Apri menu" data-i="menu"></button>
+      <label class="search"><span data-i="search"></span><input id="q" type="search" placeholder="Cerca in note e PDF" autocomplete="off" aria-label="Cerca in note e PDF"></label>
+      <button id="impPdf" class="btn"><span data-i="pdf"></span>Importa PDF</button>
+      <button id="newNote" class="btn pri"><span data-i="plus"></span>Nuova nota</button>
+    </header>
+    <div id="view"></div>
+  </main>
+</div>
+
+<div id="editor" hidden>
+  <header id="ebar">
+    <button id="back" class="ic" aria-label="Torna alle note" data-i="back"></button>
+    <input id="title" aria-label="Titolo della nota" autocomplete="off">
+    <span id="eTimer" hidden></span>
+    <button id="undo" class="ic" aria-label="Annulla" data-i="undo"></button>
+    <button id="redo" class="ic" aria-label="Ripristina" data-i="redo"></button>
+    <button id="mic" class="ic" aria-label="Audio della lezione" data-i="mic"></button>
+    <button id="more" class="ic" aria-label="Altre azioni" data-i="more"></button>
+  </header>
+  <div id="tools" role="toolbar" aria-label="Strumenti">
+    <div id="toolset"></div>
+    <div id="opts"></div>
+  </div>
+  <div id="scroller"><div id="pages"></div></div>
+  <div id="zoom">
+    <button id="zOut" class="ic" aria-label="Riduci" data-i="minus"></button>
+    <button id="zFit">100%</button>
+    <button id="zIn" class="ic" aria-label="Ingrandisci" data-i="plus"></button>
+    <button id="pageNo">1 di 1</button>
+  </div>
+  <section id="penPanel" hidden aria-label="Impostazioni della penna"></section>
+  <div id="audio" hidden></div>
+</div>
+
+<div id="study" hidden></div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<input id="fPdf" type="file" accept="application/pdf,.pdf" hidden>
+<input id="fImg" type="file" accept="image/*" hidden>
+<input id="fBk" type="file" accept=".json,application/json" hidden>
+<audio id="player" preload="auto"></audio>
+
+<script src="data.js"></script>
+<script src="ink.js"></script>
+<script src="editor.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

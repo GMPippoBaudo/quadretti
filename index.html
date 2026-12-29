@@ -44,6 +44,7 @@
 <div id="editor" hidden>
   <header id="ebar">
     <button id="back" class="ic" aria-label="Torna alle note" data-i="back"></button>
+    <button id="tocBtn" class="ic" aria-label="Indice della nota" aria-expanded="false" data-i="list"></button>
     <input id="title" aria-label="Titolo della nota" autocomplete="off">
     <span id="eTimer" hidden></span>
     <button id="undo" class="ic" aria-label="Annulla" data-i="undo"></button>
@@ -63,6 +64,7 @@
     <button id="pageNo">1 di 1</button>
   </div>
   <section id="penPanel" hidden aria-label="Impostazioni della penna"></section>
+  <section id="toc" hidden aria-label="Indice della nota"></section>
   <div id="audio" hidden></div>
 </div>
 
@@ -80,6 +82,7 @@
 <script src="ink.js"></script>
 <script src="quaderno.js"></script>
 <script src="editor.js"></script>
+<script src="studio.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

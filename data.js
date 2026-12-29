@@ -17,7 +17,7 @@ const pref = {
 };
 
 const I = {
-  x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', menu: 'M4 7h16M4 12h16M4 17h16',
+  x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01', menu: 'M4 7h16M4 12h16M4 17h16',
   back: 'M15 5l-7 7 7 7', undo: 'M8 5L4 9l4 4M4 9h10a5.5 5.5 0 010 11h-3', redo: 'M16 5l4 4-4 4M20 9H10a5.5 5.5 0 000 11h3',
   search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.5 4.5', mic: 'M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v4',
   more: 'M5 11a1 1 0 100 2 1 1 0 000-2zM12 11a1 1 0 100 2 1 1 0 000-2zM19 11a1 1 0 100 2 1 1 0 000-2z', pdf: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6', save: 'M12 4v11M7.5 11l4.5 4.5 4.5-4.5M4 20h16',
@@ -104,7 +104,9 @@ const confirmBad = (title, text, label) => dialog(title, `<p>${esc(text)}</p>`, 
 /* Salvataggio file: foglio di condivisione su iPad, download altrove */
 async function deliver(blob, name) {
   const v = await dialog('File pronto', `<p>${esc(name)}, ${(blob.size / 1048576).toLocaleString('it-IT', { maximumFractionDigits: 1 })} MB.</p>`, [{ t: 'Salva o condividi', v: 'ok', pri: 1 }]);
-  if (!v) return false;
+  return v ? shareFile(blob, name) : false;
+}
+async function shareFile(blob, name) {
   try {
     if (window.claude?.use) {
       const dl = await window.claude.use('downloads');
@@ -124,7 +126,14 @@ async function deliver(blob, name) {
 
 /* Ripetizione dilazionata (variante di SM-2). g: 0 di nuovo, 1 difficile, 2 bene, 3 facile */
 const dayStart = (add = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + add); return d.getTime(); };
-function nextIvl(c, g) {
+/* Giorni che mancano all'esame del quaderno (null se non c'è una data) */
+function examLeft(id, date = nbOf(id)?.exam) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(date || '');
+  return m ? Math.round((new Date(+m[1], m[2] - 1, +m[3]) - dayStart()) / 864e5) : null;
+}
+/* Con un esame vicino gli intervalli si accorciano, così ogni carta torna prima della data */
+function nextIvl(c, g) { const v = baseIvl(c, g), left = examLeft(c.nb); return v && left > 0 ? Math.min(v, Math.max(1, Math.ceil(left / 2))) : v; }
+function baseIvl(c, g) {
   if (g === 0) return 0;
   const ease = c.ease || 2.5;
   if (!c.reps) return [0, 1, 1, 4][g];
@@ -177,7 +186,7 @@ async function readBackup(file) {
     await DB.put('pages', p);
   }
   for (const r of D.recs) if (r.blob && !skip.has(r.note)) await DB.put('recs', { ...r, blob: unb64(r.blob) });
-  for (const c of D.cards) { const mine = S.cards.find(m => m.id === c.id); if (!mine || (mine.seen || 0) < (c.seen || 0)) await DB.put('cards', { ...c, qi: img(c.qi), ai: img(c.ai) }); }
+  for (const c of D.cards) { const mine = S.cards.find(m => m.id === c.id); if (!mine || (mine.seen || 0) < (c.seen || 0)) await DB.put('cards', { ...c, q: String(c.q || ''), a: String(c.a || ''), qi: img(c.qi), ai: img(c.ai), ...Object.fromEntries(['keys', 'opts'].filter(k => c[k]).map(k => [k, [].concat(c[k]).map(String)])) }); }
   // Le note per ultime: se l'importazione si interrompe non restano note senza pagine
   for (const v of D.notes) if (!skip.has(v.id)) { await DB.put('notes', { ...v, thumb: img(v.thumb) }); n++; }
   return n;

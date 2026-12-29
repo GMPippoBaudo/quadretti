@@ -6,9 +6,11 @@ const HIS = ['#ffd800', '#7be05a', '#ff8ac2', '#6fc9ff', '#ffab4a'];
 const TOOLS = [['pen', 'Penna', 'P'], ['hi', 'Evidenzia', 'H'], ['era', 'Gomma', 'E'], ['lasso', 'Lazo', 'L'], ['text', 'Testo', 'T'], ['tape', 'Copri', 'C']];
 const loadPens = () => { const s = pref.get('pens', {}); return Object.fromEntries(Object.entries(NIBS).map(([k, n]) => [k, { w: n.w, press: n.press, stab: n.stab, assist: n.assist, align: n.align, touch: 2, ...s[k] }])); };
 const pen = () => E.pens[E.nib];
+const loadHis = () => { const s = pref.get('his', { tondo: { w: pref.get('hiW', 20) } }); return Object.fromEntries(Object.entries(HIBS).map(([k, { t, d, ...v }]) => [k, { ...v, ...s[k] }])); };
+const hib = () => E.his[E.hib];
 const E = {
   note: null, pages: new Map(), sh: new Map(), z: 1, tool: 'pen',
-  penC: pref.get('penC', INKS[1]), cust: pref.get('cust', null), nib: pref.get('nib', 'biro'), pens: loadPens(), hiC: pref.get('hiC', HIS[0]), hiW: pref.get('hiW', 20),
+  penC: pref.get('penC', INKS[1]), cust: pref.get('cust', null), nib: pref.get('nib', 'biro'), pens: loadPens(), hiC: pref.get('hiC', HIS[0]), hiCust: pref.get('hiCust', null), hib: pref.get('hib', 'tondo'), his: loadHis(),
   eraW: pref.get('eraW', 10), eraMode: pref.get('eraMode', 'parte'), txtS: pref.get('txtS', 26),
   finger: pref.get('finger', true), undo: [], redo: [], sel: null, act: null, edit: null, dirty: new Set(), dim: null
 };
@@ -42,10 +44,11 @@ async function closeNote() {
   if (!n) return;
   commitText(); E.drag?.cancel(); clearSel(); closeClip();
   if (REC.mr) await stopRec();
-  stopPlay(); $('#audio').hidden = true; $('#penPanel').hidden = true; clearTimeout(E.alT); E.al = null;
+  stopPlay(); $('#audio').hidden = true; $('#penPanel').hidden = $('#toc').hidden = true; clearTimeout(E.alT); E.al = null;
   await flush();
   for (const id of E.pages.keys()) if (!n.pages.includes(id)) await DB.del('pages', id);
   if (E.touched || !n.thumb) await makeThumb(n, E.pages.get(n.pages[0]));
+  if (E.touched) setTimeout(() => offerCards(n), 700);
   E.touched = false; E.note = null;
   io.disconnect(); E.sh.forEach(s => unmount(s)); E.sh.clear(); pagesEl.replaceChildren(); live.width = live.height = 0; freeAssets();
   $('#editor').hidden = true; $('#home').hidden = false;
@@ -284,13 +287,13 @@ pagesEl.addEventListener('pointerdown', e => {
   if (tool === 'pen' || tool === 'hi') {
     const o = pen(); clearTimeout(E.alT);
     a.c = tool === 'hi' ? E.hiC : E.penC;
-    a.st = tool === 'hi' ? { id: uid(), k: 'hi', c: E.hiC, w: E.hiW, p: [x, y, .5], t: Date.now() } : { id: uid(), k: 'pen', n: E.nib, f: o.press / 100, c: inkOn(E.penC, s.p), w: o.w, p: [x, y, 1], t: Date.now() };
-    a.as = tool === 'hi' ? .5 : o.assist / 100; a.g2 = TOUCH[o.touch][1];
-    const sb = tool === 'hi' ? .3 : o.stab / 100;
+    a.st = tool === 'hi' ? { id: uid(), k: 'hi', hn: E.hib, o: hib().o / 100, c: E.hiC, w: hib().w, p: [x, y, .5], t: Date.now() } : { id: uid(), k: 'pen', n: E.nib, f: o.press / 100, c: inkOn(E.penC, s.p), w: o.w, p: [x, y, 1], t: Date.now() };
+    a.as = (tool === 'hi' ? hib() : o).assist / 100; a.g2 = TOUCH[o.touch][1];
+    const sb = (tool === 'hi' ? hib() : o).stab / 100;
     a.stab = makeStab(sb, E.z); a.press = v => v.pointerType === 'pen' ? clamp(Math.pow(v.pressure || .1, a.g2), 0, 1) : .5;
     a.stab.push(x, y, a.press(e), e.timeStamp); a.last = performance.now();
     if (sb) { const follow = () => { if (E.act !== a || a.shape) return; if (performance.now() - a.last > 30) livePoint(a, ...a.stab.chase(), a.stab.raw.at(-1)[2]); requestAnimationFrame(follow); }; requestAnimationFrame(follow); }
-    liveOn(s, tool === 'hi'); penSetup(a.g, a.st);
+    liveOn(s, tool === 'hi' && a.st.o); penSetup(a.g, a.st);
   } else if (tool === 'era') { a.before = state(s.p.id); erase(x, y); }
   else if (tool === 'lasso') { a.poly = [[x, y]]; liveOn(s); a.g.strokeStyle = '#2340c4'; a.g.lineWidth = 1.6 / E.z; a.g.setLineDash([7 / E.z, 6 / E.z]); }
 });
@@ -298,7 +301,7 @@ function liveOn(s, hi) {
   const w = s.ink.width, h = s.ink.height;
   if (live.parentNode !== s.el) s.el.insertBefore(live, $('.over', s.el));
   live.width = w; live.height = h;
-  live.style.cssText = hi ? 'opacity:.42' + (isDark(s.p) ? '' : ';mix-blend-mode:multiply') : '';
+  live.style.cssText = hi ? 'opacity:' + hi + (isDark(s.p) ? '' : ';mix-blend-mode:multiply') : '';
   const g = live.getContext('2d'); g.setTransform(s.k, 0, 0, s.k, 0, 0);
   if (E.act) E.act.g = g;
   return g;
@@ -311,7 +314,12 @@ pagesEl.addEventListener('pointermove', e => {
   const evs = e.getCoalescedEvents?.() || [];
   for (const v of evs.length ? evs : [e]) moveAct(a, v);
 });
-const livePoint = (a, x, y, pr) => { if (addPoint(a.st, x, y, pr, .7 / E.z)) seg(a.g, a.st, a.st.p.length / 3 - 1); };
+const livePoint = (a, x, y, pr) => {
+  if (!addPoint(a.st, x, y, pr, .7 / E.z)) return;
+  if (a.st.k !== 'hi') return seg(a.g, a.st, a.st.p.length / 3 - 1);
+  // l'evidenziatore si ridisegna intero: è un'unica striscia, senza giunture
+  a.raf ||= requestAnimationFrame(() => { a.raf = 0; if (E.act !== a || a.shape) return; const b = bounds(a.st), m = a.st.w + 2; a.g.clearRect(b.x - m, b.y - m, b.x2 - b.x + m * 2, b.y2 - b.y + m * 2); hiPath(a.g, a.st); });
+};
 function moveAct(a, e) {
   const [x, y] = pos(e, a.r);
   if (a.st && !a.shape) {
@@ -335,7 +343,8 @@ function holdShape(a) {
   const st = snapShape(stabStroke(a.st, a.stab, .5 / E.z));
   if (!st) return;
   if (st.n) for (let i = 0; i < st.p.length; i += 3) { const j = i ? i : 3; st.p[i + 2] = nibFactor(st, .5, st.p[j] - st.p[j - 3], st.p[j + 1] - st.p[j - 2]); }
-  st.sh = 1; a.st = st; a.shape = true; const g = liveOn(a.s, st.k === 'hi'); penSetup(g, st);
+  st.sh = 1; a.st = st; a.shape = true; const g = liveOn(a.s, st.k === 'hi' && (st.o || .42)); penSetup(g, st);
+  if (st.k === 'hi') return hiPath(g, st);
   for (let i = 1; i < st.p.length / 3; i++) seg(g, st, i);
 }
 function endAct(e) {
@@ -350,7 +359,7 @@ function endAct(e) {
       const [x, y] = pos(e, a.r), o = a.stab.raw.at(-1);
       if (Math.hypot(x - o[0], y - o[1]) > .3) a.stab.push(x, y, o[2], e.timeStamp);
       a.st = stabStroke(a.st, a.stab, .5 / E.z);
-      a.st = a.st.n ? finishStroke(a.st, a.as) : smoothStroke(a.st, a.as);
+      a.st = a.st.n ? finishStroke(a.st, a.as) : straighten(smoothStroke(a.st, a.as), hib().str / 100);
     }
     a.st = { ...a.st, c: a.c };
     snap(p.id); p.strokes = [...p.strokes, a.st];
@@ -656,56 +665,71 @@ clipEl.onclick = e => { const k = e.target.closest('button')?.dataset.k; if (!k)
 document.addEventListener('pointerdown', e => { if (!e.target.closest('#clip')) closeClip(); }, true);
 
 /* Barra strumenti */
-function savePens() { pref.set('pens', E.pens); pref.set('nib', E.nib); }
+function savePens() { pref.set('pens', E.pens); pref.set('nib', E.nib); pref.set('his', E.his); pref.set('hib', E.hib); }
 function nibSample(c, k) { // piccola firma di prova, disegnata con la penna vera
-  const o = E.pens[k], x = c.getContext('2d'), z = 2; c.width = c.clientWidth * z || 200; c.height = 80;
-  const w = c.width / z, st = { k: 'pen', n: k, f: o.press / 100, c: E.penC, w: Math.min(o.w, 8), p: [] }, n = 90; let px, py;
+  const x = c.getContext('2d'), z = 2; c.width = c.clientWidth * z || 200; c.height = 80;
+  const w = c.width / z, hi = E.tool === 'hi'; x.setTransform(z, 0, 0, z, 0, 0);
+  if (hi) {
+    const o = E.his[k], y = k === 'sott' ? 31 : 20, t = { k: 'pen', c: '#1b1f2e', w: 2, n: 'biro', f: .3, p: [] };
+    for (let i = 0; i <= 60; i++) t.p.push(14 + (w - 28) * i / 60 - 5 * Math.sin(i * .8), 20 - 6 * Math.cos(i * .8), 1);
+    drawStroke(x, t); drawStroke(x, { k: 'hi', hn: k, o: o.o / 100, c: E.hiC, w: Math.min(o.w, 30), p: [12, y, .5, w / 2, y, .5, w - 12, y, .5] }); return;
+  }
+  const o = E.pens[k], st = { k: 'pen', n: k, f: o.press / 100, c: E.penC, w: Math.min(o.w, 8), p: [] }, n = 90; let px, py;
   for (let i = 0; i <= n; i++) {
     const t = i / n, X = 10 + (w - 20) * t - 7 * Math.sin(t * 18.8), Y = 20 - 9 * Math.cos(t * 18.8) * (1 - t * .5), pr = .5 + .4 * Math.sin(t * 18.8 + 2.4);
     let f = nibFactor(st, pr, X - (px ?? X - 1), Y - (py ?? Y)); if (k === 'brush') f *= Math.min(1, .2 + t * 8);
     st.p.push(X, Y, f); px = X; py = Y;
   }
-  x.setTransform(z, 0, 0, z, 0, 0); drawStroke(x, finishStroke(st, .3));
+  drawStroke(x, finishStroke(st, .3));
 }
+const kit = () => E.tool === 'hi' ? { all: HIBS, k: E.hib, o: hib() } : { all: NIBS, k: E.nib, o: pen() };
+const kitVal = (k, v) => k === 'w' ? String(v).replace('.', ',') : v + '%';
 function penUi() {
-  const el = $('#penPanel'), o = pen(), n = NIBS[E.nib];
-  const sl = (k, t, h, min = 0, max = 100, step = 5) => `<label class="sl"><span>${t}<output>${k === 'w' ? String(o.w).replace('.', ',') : o[k] + '%'}</output></span><input type="range" id="pp-${k}" data-k="${k}" min="${min}" max="${max}" step="${step}" value="${o[k]}"><small>${h}</small></label>`;
-  el.innerHTML = `<header><h2>Penna</h2><button class="ic" data-x aria-label="Chiudi">${icon('x')}</button></header>
-    <div class="nibs">${Object.entries(NIBS).map(([k, v]) => `<button data-n="${k}" aria-pressed="${k === E.nib}"><canvas></canvas><span>${v.t}</span></button>`).join('')}</div>
-    <p>${n.d}. Lascia aperto e prova sulla pagina.</p>
+  const el = $('#penPanel'), hi = E.tool === 'hi', { all, k: cur, o } = kit();
+  const sl = (k, t, h, min = 0, max = 100, step = 5) => `<label class="sl"><span>${t}<output>${kitVal(k, o[k])}</output></span><input type="range" id="pp-${k}" data-k="${k}" min="${min}" max="${max}" step="${step}" value="${o[k]}">${h ? `<small>${h}</small>` : ''}</label>`;
+  el.setAttribute('aria-label', hi ? 'Impostazioni dell\'evidenziatore' : 'Impostazioni della penna');
+  el.innerHTML = `<header><h2>${hi ? 'Evidenziatore' : 'Penna'}</h2><button class="ic" data-x aria-label="Chiudi">${icon('x')}</button></header>
+    <div class="nibs">${Object.entries(all).map(([k, v]) => `<button data-n="${k}" aria-pressed="${k === cur}"><canvas></canvas><span>${v.t}</span></button>`).join('')}</div>
+    <p>${all[cur].d}. Lascia aperto e prova sulla pagina.</p>` + (hi ? `
+    ${sl('w', 'Spessore', '', 2, 44, 1)}
+    ${sl('o', 'Copertura', 'Bassa lascia vedere bene il testo, alta dà un colore pieno', 15, 90)}
+    ${sl('str', 'Linea dritta', 'A fine tratto raddrizza e mette in piano. A 0% la linea resta come l\'hai fatta')}
+    ${sl('stab', 'Stabilizzazione', 'Tiene ferma la linea mentre evidenzi')}
+    ${sl('assist', 'Abbellimento del tratto', 'Ammorbidisce le curve')}` : `
+    ${sl('w', 'Spessore', '', .8, E.nib === 'brush' ? 20 : 8, .2)}
     ${sl('stab', 'Stabilizzazione', 'Tiene ferma la linea mentre scrivi. Fino al 60% per le lettere, di più per linee lunghe e disegni')}
     ${sl('assist', 'Abbellimento del tratto', 'A fine tratto pulisce la linea e ammorbidisce le curve')}
     ${sl('align', 'Parole dritte', 'Dopo una pausa raddrizza le parole e le avvicina alla riga', 0, 100)}
     ${sl('press', 'Effetto della pressione', 'Quanto cambia lo spessore quando premi', 0, 100)}
-    <div class="sl"><span>Tocco</span><div class="seg">${Object.entries(TOUCH).map(([k, v]) => `<button data-h="${k}" aria-pressed="${+k === o.touch}">${v[0]}</button>`).join('')}</div><small>Leggero: basta premere poco. Deciso: serve più forza</small></div>
-    ${sl('w', 'Spessore', '', .8, E.nib === 'brush' ? 20 : 8, .2)}
+    <div class="sl"><span>Tocco</span><div class="seg">${Object.entries(TOUCH).map(([k, v]) => `<button data-h="${k}" aria-pressed="${+k === o.touch}">${v[0]}</button>`).join('')}</div><small>Leggero: basta premere poco. Deciso: serve più forza</small></div>`) + `
     <button class="btn" data-r>Valori iniziali</button>`;
   $$('.nibs button', el).forEach(b => nibSample($('canvas', b), b.dataset.n));
 }
 $('#penPanel').oninput = e => {
   const k = e.target.dataset.k; if (!k) return;
-  pen()[k] = +e.target.value; $('output', e.target.closest('label')).textContent = k === 'w' ? String(+e.target.value).replace('.', ',') : e.target.value + '%';
-  if (k === 'w' || k === 'press') nibSample($(`[data-n=${E.nib}] canvas`), E.nib);
-  savePens(); if (k === 'w') drawTools();
+  const t = kit(); t.o[k] = +e.target.value; $('output', e.target.closest('label')).textContent = kitVal(k, t.o[k]);
+  if ('wo'.includes(k) || k === 'press') nibSample($(`[data-n=${t.k}] canvas`), t.k);
+  savePens();
 };
 $('#penPanel').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   if ('x' in b.dataset) return togglePen(false);
-  if (b.dataset.n) E.nib = b.dataset.n;
+  if (b.dataset.n) E.tool === 'hi' ? E.hib = b.dataset.n : E.nib = b.dataset.n;
   if (b.dataset.h) pen().touch = +b.dataset.h;
-  if ('r' in b.dataset) { const { w, press, stab, assist, align } = NIBS[E.nib]; E.pens[E.nib] = { w, press, stab, assist, align, touch: 2 }; }
+  if ('r' in b.dataset) { const { all, k } = kit(), { t, d, ...v } = all[k]; if (E.tool === 'hi') E.his[k] = v; else E.pens[k] = { ...v, touch: 2 }; }
   const y = $('#penPanel').scrollTop; savePens(); penUi(); drawTools(); $('#penPanel').scrollTop = y;
 };
-function togglePen(on = $('#penPanel').hidden) { $('#penPanel').hidden = !on; if (on) penUi(); drawTools(); }
-function setTool(t) { if (t === 'pen' && E.tool === 'pen') return togglePen(); $('#penPanel').hidden = true; commitText(); clearSel(); E.tool = t; drawTools(); if (t === 'text' && !pref.get('textTip', false)) toast('Tocca la pagina nel punto in cui vuoi scrivere.', null, 4000); }
+function togglePen(on = $('#penPanel').hidden) { $('#penPanel').hidden = !on; if (on) $('#toc').hidden = true; if (on) penUi(); drawTools(); }
+function setTool(t) { if ((t === 'pen' || t === 'hi') && E.tool === t) return togglePen(); $('#penPanel').hidden = true; commitText(); clearSel(); E.tool = t; drawTools(); if (t === 'text' && !pref.get('textTip', false)) toast('Tocca la pagina nel punto in cui vuoi scrivere.', null, 4000); }
 function drawTools() {
   $('#toolset').innerHTML = TOOLS.map(([k, n, key]) => `<button data-t="${k}" aria-pressed="${E.tool === k}" title="${n} (${key})">${icon(k)}<span>${n}</span></button>`).join('');
   const ds = E.dk ? { col: 'nero' } : {}, sw = (list, cur) => list.map(c => `<button class="sw" data-c="${c}" style="--c:${list === INKS ? inkOn(c, ds) : c}" aria-label="Colore ${c}" aria-pressed="${c === cur}"></button>`).join('');
   const ws = (list, cur, k) => list.map(([w, n]) => `<button class="wd" data-w="${w}" aria-label="${n}" aria-pressed="${w === cur}"><i style="${k === 'era' ? `width:${w + 4}px;height:${w + 4}px` : `width:22px;height:${Math.max(1.5, k === 'hi' ? w / 2 : w)}px`}"></i></button>`).join('');
-  const t = E.tool, custom = () => `<label class="sw cust" style="--c:${E.cust || '#fff'}" aria-label="Altro colore" aria-pressed="${E.penC === E.cust}"><input type="color" id="cust" value="${E.cust || '#0a7e9e'}">${E.cust ? '' : icon('plus')}</label>`;
+  const t = E.tool, custom = (c = E.cust, on = E.penC === E.cust, d = '#0a7e9e') => `<label class="sw cust" style="--c:${c || '#fff'}" aria-label="Altro colore" aria-pressed="${on}"><input type="color" id="cust" value="${c || d}">${c ? '' : icon('plus')}</label>`;
+  const chip = n => `<button class="chip nib" data-pp aria-expanded="${!$('#penPanel').hidden}">${n}${icon('tune')}</button>`;
   $('#opts').innerHTML =
-    t === 'pen' ? `<button class="chip nib" data-pp aria-expanded="${!$('#penPanel').hidden}">${NIBS[E.nib].t}${icon('tune')}</button>` + sw(INKS, E.penC) + custom() + '<hr>' + ws(NIBS[E.nib].w > 5 ? [[4, 'Tratto sottile'], [7, 'Tratto medio'], [12, 'Tratto grosso']] : [[1.6, 'Tratto sottile'], [2.4, 'Tratto medio'], [4, 'Tratto grosso']], pen().w) :
-    t === 'hi' ? sw(HIS, E.hiC) + '<hr>' + ws([[12, 'Sottile'], [20, 'Medio'], [32, 'Largo']], E.hiW, 'hi') :
+    t === 'pen' ? chip(NIBS[E.nib].t) + sw(INKS, E.penC) + custom() :
+    t === 'hi' ? chip(HIBS[E.hib].t) + sw(HIS, E.hiC) + custom(E.hiCust, E.hiC === E.hiCust, '#c9a0ff') :
     t === 'era' ? `<button class="chip" data-m="parte" aria-pressed="${E.eraMode === 'parte'}">Precisa</button><button class="chip" data-m="tratto" aria-pressed="${E.eraMode === 'tratto'}">Tratto intero</button><hr>` + ws([[5, 'Piccola'], [10, 'Media'], [20, 'Grande']], E.eraW, 'era') :
     t === 'text' ? sw(INKS, E.penC) + custom() + '<hr>' + [[20, 'Piccolo'], [26, 'Medio'], [38, 'Titolo']].map(([s, n]) => `<button class="chip" data-s="${s}" aria-pressed="${s === E.txtS}">${n}</button>`).join('') + `<small>${E.edit ? 'Tocca fuori per finire' : 'Tocca la pagina per scrivere'}</small>` :
     t === 'tape' ? '<button class="chip" data-tp="0">Copri tutto</button><button class="chip" data-tp="1">Scopri tutto</button><small>Trascina per coprire, tocca per scoprire</small>' :
@@ -718,21 +742,21 @@ $('#opts').onclick = e => {
   const d = b.dataset, save = (k, v) => { E[k] = v; pref.set(k, v); };
   if (d.c) { save(E.tool === 'hi' ? 'hiC' : 'penC', d.c); if (E.edit) styleText({ c: d.c }); }
   if ('pp' in d) return togglePen();
-  if (d.w) { if (E.tool === 'pen') { pen().w = +d.w; savePens(); } else save(E.tool === 'hi' ? 'hiW' : 'eraW', +d.w); }
+  if (d.w) save('eraW', +d.w);
   if ((d.c || d.w) && !$('#penPanel').hidden) penUi();
   if (d.m) save('eraMode', d.m);
   if (d.s) { save('txtS', +d.s); if (E.edit) styleText({ s: +d.s }); }
   if (d.tp) E.note.pages.forEach(id => { const p = E.pages.get(id); if (p.items.some(i => i.k === 'tape')) { p.items = p.items.map(i => i.k === 'tape' ? { ...i, open: d.tp === '1' } : i); items(E.sh.get(id)); changed(id); } });
   drawTools();
 };
-$('#opts').addEventListener('input', e => { if (e.target.id !== 'cust') return; E.cust = E.penC = e.target.value; pref.set('cust', E.cust); pref.set('penC', E.penC); if (E.edit) styleText({ c: E.penC }); });
+$('#opts').addEventListener('input', e => { if (e.target.id !== 'cust') return; if (E.tool === 'hi') { E.hiCust = E.hiC = e.target.value; pref.set('hiCust', E.hiCust); pref.set('hiC', E.hiC); return; } E.cust = E.penC = e.target.value; pref.set('cust', E.cust); pref.set('penC', E.penC); if (E.edit) styleText({ c: E.penC }); });
 $('#opts').addEventListener('change', e => { if (e.target.id === 'cust') { drawTools(); if (!$('#penPanel').hidden) penUi(); } });
 $('#undo').onclick = doUndo; $('#redo').onclick = doRedo;
 $('#title').oninput = e => { E.note.title = e.target.value; changed(); };
 $('#title').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 addEventListener('keydown', e => {
   if (!E.note || $('#dlg').open || !$('#study').hidden) return;
-  if (e.key === 'Escape') { $('#penPanel').hidden || togglePen(false); commitText(); clearSel(); return; }
+  if (e.key === 'Escape') { $('#penPanel').hidden || togglePen(false); $('#toc').hidden || toggleToc(false); commitText(); clearSel(); return; }
   if (e.target.closest('input,textarea,[contenteditable],select')) return;
   const k = e.key.toLowerCase();
   if ((e.metaKey || e.ctrlKey) && k === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); return; }
@@ -772,7 +796,7 @@ $('#more').onclick = async () => {
   commitText(); clearSel();
   const n = E.note, v = await dialog('Nota', `<div class="menu">
     <button data-v="img">${icon('plus')}Aggiungi immagine o foto</button><button data-v="pdf">${icon('pdf')}Aggiungi pagine da un PDF</button>
-    <button data-v="sheet">${icon('notes')}Carta, colore e formato</button><button data-v="out">${icon('save')}Esporta in PDF</button></div>
+    <button data-v="sheet">${icon('notes')}Carta, colore e formato</button><button data-v="gen">${icon('magic')}Crea carte da ripasso</button><button data-v="out">${icon('save')}Esporta in PDF</button></div>
     <label class="fld">Quaderno<select id="mNb"><option value="">Nessuno</option>${S.nbs.map(b => `<option value="${b.id}" ${b.id === n.nb ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
     <label class="chk"><input type="checkbox" id="mFing" ${E.finger ? 'checked' : ''}>Disegna anche con il dito</label>`, [{ t: 'Fatto', v: 'ok', pri: 1 }], d => {
     $('#mNb').onchange = e => { n.nb = e.target.value || null; S.cards.filter(c => c.note === n.id).forEach(c => { c.nb = n.nb; DB.put('cards', c); }); changed(); };
@@ -781,6 +805,7 @@ $('#more').onclick = async () => {
   if (v === 'img') $('#fImg').click();
   if (v === 'pdf') { pdfTarget = n.id; $('#fPdf').click(); }
   if (v === 'sheet') sheetMenu();
+  if (v === 'gen') genCards([n]);
   if (v === 'out') exportPdf();
 };
 async function exportPdf() {

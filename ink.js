@@ -14,6 +14,12 @@ const NIBS = {
   brush: { t: 'Pennello', d: 'Molto sensibile, per titoli e lettering', w: 7, press: 100, stab: 40, assist: 60, align: 0 },
   matita: { t: 'Matita', d: 'Grana della grafite, per disegnare', w: 3, press: 80, stab: 10, assist: 20, align: 0 }
 };
+/* Evidenziatori: w spessore, o copertura %, str linea dritta % */
+const HIBS = {
+  tondo: { t: 'Morbido', d: 'Punta tonda, come un pennarello', w: 20, o: 42, stab: 30, assist: 50, str: 60 },
+  scal: { t: 'Scalpello', d: 'Estremità piatte e nette', w: 22, o: 42, stab: 30, assist: 50, str: 80 },
+  sott: { t: 'Sottolinea', d: 'Linea sottile e decisa sotto le parole', w: 5, o: 75, stab: 40, assist: 60, str: 90 }
+};
 const TOUCH = { 1: ['Leggero', .5], 2: ['Normale', .75], 3: ['Deciso', 1.2] };
 function nibFactor(st, pr, dx, dy) {
   const v = (2 * pr - 1) * (st.f ?? .5);
@@ -46,18 +52,30 @@ function seg(ctx, s, i) {
 }
 function penSetup(ctx, s) { ctx.strokeStyle = ctx.fillStyle = s.n === 'matita' ? grain(s.c, 1) : s.c; ctx.lineCap = ctx.lineJoin = 'round'; }
 function dot(ctx, s) { ctx.beginPath(); ctx.arc(s.p[0], s.p[1], s.w * (s.k === 'hi' ? .5 : s.n ? .55 * Math.max(.6, s.p[2]) : .55), 0, 7); ctx.fill(); }
+function hiPath(ctx, s) {
+  const p = s.p, n = p.length / 3;
+  ctx.strokeStyle = ctx.fillStyle = s.c; ctx.lineWidth = s.w; ctx.lineJoin = 'round'; ctx.lineCap = s.hn === 'scal' ? 'butt' : 'round';
+  if (n < 2) { if (s.hn === 'scal') ctx.fillRect(p[0] - s.w / 4, p[1] - s.w / 2, s.w / 2, s.w); else dot(ctx, s); return; }
+  ctx.beginPath(); ctx.moveTo(p[0], p[1]);
+  for (let i = 1; i < n; i++) ctx.quadraticCurveTo(p[i * 3 - 3], p[i * 3 - 2], (p[i * 3 - 3] + p[i * 3]) / 2, (p[i * 3 - 2] + p[i * 3 + 1]) / 2);
+  ctx.lineTo(p[n * 3 - 3], p[n * 3 - 2]); ctx.stroke();
+}
+/* Linea dritta: solo per tratti quasi dritti. Quelli quasi orizzontali vengono messi in piano. k va da 0 a 1. */
+function straighten(st, k) {
+  const p = st.p, n = p.length; if (k <= 0 || n < 9) return st;
+  const x0 = p[0], y0 = p[1], dx = p[n - 3] - x0, dy = p[n - 2] - y0, L = Math.hypot(dx, dy); if (L < 30 || lenOf(p) > L * 1.3) return st;
+  let dev = 0, my = 0; for (let i = 0; i < n; i += 3) { dev = Math.max(dev, Math.abs((p[i] - x0) * dy - (p[i + 1] - y0) * dx) / L); my += p[i + 1] * 3 / n; }
+  if (dev > Math.max(9, st.w * .8, L * .07)) return st;
+  const flat = Math.abs(dy) < Math.abs(dx) * .14, q = [...p];
+  for (let i = 0; i < n; i += 3) { const t = ((p[i] - x0) * dx + (p[i + 1] - y0) * dy) / L / L, tx = flat ? p[i] : x0 + dx * t, ty = flat ? my : y0 + dy * t; q[i] = r2(p[i] + (tx - p[i]) * k); q[i + 1] = r2(p[i + 1] + (ty - p[i + 1]) * k); }
+  return { ...st, p: q };
+}
 function drawStroke(ctx, s, alpha = 1, page) {
   if (page && s.k !== 'hi' && isDark(page)) s = { ...s, c: inkOn(s.c, page) };
   const n = s.p.length / 3, p = s.p;
   ctx.save(); penSetup(ctx, s);
   if (s.k === 'hi') {
-    ctx.globalCompositeOperation = 'destination-over'; ctx.globalAlpha = .42 * alpha;
-    if (n < 2) dot(ctx, s);
-    else {
-      ctx.lineWidth = s.w; ctx.beginPath(); ctx.moveTo(p[0], p[1]);
-      for (let i = 1; i < n; i++) ctx.quadraticCurveTo(p[i * 3 - 3], p[i * 3 - 2], (p[i * 3 - 3] + p[i * 3]) / 2, (p[i * 3 - 2] + p[i * 3 + 1]) / 2);
-      ctx.lineTo(p[n * 3 - 3], p[n * 3 - 2]); ctx.stroke();
-    }
+    ctx.globalCompositeOperation = 'destination-over'; ctx.globalAlpha = (+s.o || .42) * alpha; hiPath(ctx, s);
   } else {
     ctx.globalAlpha = alpha;
     if (n < 2) dot(ctx, s);
@@ -215,7 +233,7 @@ async function composite(page, scale, tapes) {
   for (const it of page.items) if (it.k === 'tape' && (tapes ?? !it.open)) drawTape(x, it);
   return c;
 }
-async function crop(page, b, tapes) {
+async function crop(page, b, tapes, ask) {
   const scale = clamp(1500 / Math.max(b.w, b.h), 1, 2), full = await composite(page, scale, tapes);
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(b.w * scale)); c.height = Math.max(1, Math.round(b.h * scale));
@@ -223,6 +241,7 @@ async function crop(page, b, tapes) {
   x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
   x.drawImage(full, -Math.round(b.x * scale), -Math.round(b.y * scale));
   full.width = 0;
+  if (ask) { const h = clamp(ask.h * .8, 16, 44) * scale; x.fillStyle = '#161a28'; x.font = `700 ${h}px Gabarito, system-ui`; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = h * .22; x.lineJoin = 'round'; x.strokeStyle = '#ffdf3d'; const q = [(ask.x + ask.w / 2 - b.x) * scale, (ask.y + ask.h / 2 - b.y) * scale]; x.strokeText('?', ...q); x.fillText('?', ...q); }
   return c.toDataURL('image/jpeg', .85);
 }
 

@@ -1,7 +1,7 @@
 'use strict';
 /* Schermata principale, ripasso, timer, avvio. */
 
-const VERSION = 8;
+const VERSION = 9;
 /* Navigazione su hash semplice: #n-<id>, #ripasso, #cestino, #q-<id> */
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
 async function route() {
@@ -162,10 +162,11 @@ $('#view').onclick = async e => {
   if (m) {
     const n = S.notes.find(x => x.id === m.dataset.m);
     const v = await dialog(n.title || 'Nota', `<div class="menu">${n.trash ? `<button data-v="res">${icon('restore')}Ripristina</button><button data-v="kill" class="bad">${icon('trash')}Elimina per sempre</button>` :
-      `<button data-v="ren">${icon('edit')}Rinomina</button><button data-v="dup">${icon('copy')}Duplica</button><button data-v="bin" class="bad">${icon('trash')}Sposta nel cestino</button>`}</div>
+      `<button data-v="gen">${icon('magic')}Crea carte da ripasso</button><button data-v="ren">${icon('edit')}Rinomina</button><button data-v="dup">${icon('copy')}Duplica</button><button data-v="bin" class="bad">${icon('trash')}Sposta nel cestino</button>`}</div>
       ${n.trash ? '' : `<label class="fld">Quaderno<select id="mvNb"><option value="">Nessuno</option>${S.nbs.map(b => `<option value="${b.id}" ${b.id === n.nb ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>`}`, null, d => {
       const s = $('#mvNb', d); if (s) s.onchange = async () => { n.nb = s.value || null; await DB.put('notes', n); for (const c of S.cards) if (c.note === n.id) { c.nb = n.nb; await DB.put('cards', c); } d.close(); home(); };
     });
+    if (v === 'gen') genCards([n]);
     if (v === 'bin') { n.trash = Date.now(); await DB.put('notes', n); home(); toast('Nota nel cestino.', ['Annulla', async () => { n.trash = 0; await DB.put('notes', n); home(); }]); }
     if (v === 'res') { n.trash = 0; await DB.put('notes', n); home(); }
     if (v === 'kill' && await confirmBad('Eliminare per sempre?', 'Anche audio e carte collegate.', 'Elimina')) { await wipe(n); home(); }
@@ -177,18 +178,6 @@ $('#view').onclick = async e => {
   if (t.closest('#addCard')) { await editCard({ id: uid(), nb: S.nbs[0]?.id || null, note: null, q: '', a: '', reps: 0, ivl: 0, ease: 2.5, due: Date.now() }, true); home(); }
 };
 
-/* Ripasso */
-function review() {
-  const all = liveCards(), groups = [...S.nbs, { id: null, name: 'Senza quaderno', color: '#8a93a8' }].map(b => ({ b, c: all.filter(c => (nbOf(c.nb) ? c.nb : null) === b.id) })).filter(g => g.c.length);
-  const days = [...Array(7)].map((_, i) => { const a = dayStart(i), z = dayStart(i + 1); return { d: i ? new Date(a).toLocaleDateString('it-IT', { weekday: 'short' }) : 'Oggi', n: all.filter(c => i ? c.due >= a && c.due < z : (c.due || 0) < z).length }; }), mx = Math.max(1, ...days.map(d => d.n));
-  const due = all.filter(isDue).length;
-  $('#view').innerHTML = `<div class="head"><h1>Ripasso</h1><button class="btn" id="addCard">${icon('plus')}Nuova carta</button></div>
-    ${due ? `<button id="dueBar"><b>${due}</b><span>${due === 1 ? 'carta' : 'carte'} da ripassare oggi</span><strong>Inizia</strong></button>` : ''}
-    ${all.length ? `<section class="week" aria-label="Carte nei prossimi sette giorni">${days.map(d => `<div><b>${d.n || ''}</b><i style="height:${d.n ? 8 + d.n / mx * 72 : 3}px"></i><span>${d.d}</span></div>`).join('')}</section>` +
-      groups.map(g => { const k = g.c.filter(isDue).length; return `<section class="deck" style="--c:${g.b.color}"><header><h2>${esc(g.b.name)}</h2><button class="btn" data-deck="${g.b.id || ''}" data-all="${k ? 0 : 1}">${k ? 'Ripassa ' + k : 'Ripassa tutto'}</button></header>
-      <div>${g.c.sort((a, b) => (a.due || 0) - (b.due || 0)).map(c => `<button class="crd" data-card="${c.id}">${c.q ? `<span>${esc(c.q)}</span>` : ''}${!c.q && (c.qi || c.ai) ? `<img src="${c.qi || c.ai}" alt="Carta con ritaglio" loading="lazy">` : ''}<small>${isDue(c) ? 'Da ripassare' : 'Il ' + dateIt(c.due)}</small></button>`).join('')}</div></section>`; }).join('') :
-      '<div class="empty"><p>Nessuna carta. In una nota usa il lazo per cerchiare una formula, uno schema o una frase e scegli "Crea carta".</p></div>'}`;
-}
 async function editCard(c, isNew) {
   const src = c.note && S.notes.find(n => n.id === c.note);
   const pic = (u, t) => u ? `<img src="${u}" alt="${t}">` : '';
@@ -201,43 +190,10 @@ async function editCard(c, isNew) {
   if (v === 'ok') {
     const q = $('#cq').value.trim(), a = $('#ca').value.trim();
     if (!q && !c.qi || !a && !c.ai) { toast('Servono una domanda e una risposta.'); return editCard({ ...c, q, a }, isNew); }
-    const k = { ...c, q, a, nb: $('#cn').value || null }; S.cards = [...S.cards.filter(x => x.id !== c.id), k]; await DB.put('cards', k);
+    const k = { ...c, q, a, nb: $('#cn').value || null }; if (a !== c.a) delete k.keys, delete k.opts; S.cards = [...S.cards.filter(x => x.id !== c.id), k]; await DB.put('cards', k);
     if (isNew) toast('Carta aggiunta al ripasso.');
   }
 }
-const ST = { q: [], open: false, n: 0 };
-function study(nb, all) {
-  const cs = liveCards().filter(c => (nb === null || nb === undefined || c.nb === nb) && (all || isDue(c)));
-  if (!cs.length) return;
-  ST.q = cs.map(c => [Math.random(), c]).sort((a, b) => a[0] - b[0]).map(x => x[1]); ST.n = 0; ST.tot = cs.length; ST.open = false; ST.cram = all;
-  $('#study').hidden = false; $('#home').inert = true; studyUi();
-}
-function endStudy() { $('#study').hidden = true; $('#home').inert = false; home(); }
-function studyUi() {
-  const c = ST.q[0], el = $('#study');
-  if (!c) { el.innerHTML = `<div class="done"><h1>Ripasso finito</h1><p>${plural(ST.n, 'risposta', 'risposte')} su ${plural(ST.tot, 'carta', 'carte')}. Le prossime ti aspettano quando stai per dimenticarle.</p><button class="btn pri" data-s="x">Torna alle note</button></div>`; $('.btn', el).focus(); return; }
-  const side = (t, i) => (t ? `<p>${esc(t)}</p>` : '') + (i ? `<img src="${i}" alt="Ritaglio dagli appunti">` : ''), fmt = g => { const d = nextIvl(c, g); return d ? plural(d, 'giorno', 'giorni') : 'tra poco'; };
-  el.innerHTML = `<header><button class="ic" data-s="x" aria-label="Esci dal ripasso">${icon('x')}</button><div class="bar"><i style="width:${(1 - ST.q.length / Math.max(ST.tot, ST.q.length)) * 100}%"></i></div><span>${ST.q.length}</span></header>
-    <div class="flash"><div>${ST.open && c.qi && c.ai ? (c.q ? `<p>${esc(c.q)}</p>` : '') : side(c.q, c.qi)}</div>${ST.open ? `<div class="ans">${side(c.a, c.ai)}</div>` : ''}</div>
-    <footer>${ST.open ? ['Di nuovo', 'Difficile', 'Bene', 'Facile'].map((t, g) => `<button data-g="${g}">${t}<small>${fmt(g)}</small></button>`).join('') : '<button class="btn pri" data-s="show">Mostra risposta</button>'}</footer>`;
-}
-async function answer(g) {
-  const c = ST.q.shift(), k = grade(c, g); ST.n++; ST.open = false;
-  S.cards = S.cards.map(x => x.id === c.id ? k : x); if (!g) ST.q.splice(Math.min(3, ST.q.length), 0, k);
-  studyUi(); await DB.put('cards', k).catch(() => { });
-}
-$('#study').onclick = e => {
-  const b = e.target.closest('button');
-  if (!b) { if (!ST.open && e.target.closest('.flash')) { ST.open = true; studyUi(); } return; }
-  if (b.dataset.g) return answer(+b.dataset.g);
-  if (b.dataset.s === 'x') endStudy(); else { ST.open = true; studyUi(); }
-};
-addEventListener('keydown', e => {
-  if ($('#study').hidden || $('#dlg').open) return;
-  if (e.key === 'Escape') endStudy();
-  else if (!ST.open && ST.q.length && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); ST.open = true; studyUi(); }
-  else if (ST.open && '1234'.includes(e.key)) answer(+e.key - 1);
-});
 
 /* Timer 25/5 */
 const T = pref.get('timer', { mode: 'c', left: 1500, end: 0 }), LEN = { c: 1500, p: 300 };

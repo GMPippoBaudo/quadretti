@@ -1,15 +1,15 @@
 'use strict';
-/* Schermata principale, ripasso, timer, avvio. */
+/* Schermata principale, timer, avvio. */
 
-const VERSION = 10;
-/* Navigazione su hash semplice: #n-<id>, #ripasso, #cestino, #q-<id> */
+const VERSION = 11;
+/* Navigazione su hash semplice: #n-<id>, #cestino, #q-<id> */
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
 async function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   $('#dlg').open && $('#dlg').close();
   if (h.startsWith('n-')) { if (E.note?.id === h.slice(2) || await openNote(h.slice(2), route.pid)) { route.pid = null; return; } }
   await closeNote();
-  S.view = h === 'ripasso' ? { k: 'review' } : h === 'cestino' ? { k: 'trash' } : h.startsWith('q-') && nbOf(h.slice(2)) ? { k: 'nb', id: h.slice(2) } : { k: 'all' };
+  S.view = h === 'cestino' ? { k: 'trash' } : h.startsWith('q-') && nbOf(h.slice(2)) ? { k: 'nb', id: h.slice(2) } : { k: 'all' };
   $('#home').classList.remove('open');
   home();
 }
@@ -26,9 +26,9 @@ async function createNote(o = {}, pages) {
 
 /* Home */
 function side() {
-  const due = liveCards().filter(isDue).length, v = S.view, act = n => S.notes.filter(n).length;
+  const v = S.view, act = n => S.notes.filter(n).length;
   const item = (h, ic, t, n, on) => `<a href="#${h}" ${on ? 'aria-current="page"' : ''}>${ic}<span>${esc(t)}</span>${n ? `<em>${n}</em>` : ''}</a>`;
-  $('#nav').innerHTML = item('note', icon('notes'), 'Tutte le note', act(n => !n.trash), v.k === 'all') + item('ripasso', icon('cards'), 'Ripasso', due, v.k === 'review') + item('cestino', icon('trash'), 'Cestino', act(n => n.trash), v.k === 'trash');
+  $('#nav').innerHTML = item('note', icon('notes'), 'Tutte le note', act(n => !n.trash), v.k === 'all') + item('cestino', icon('trash'), 'Cestino', act(n => n.trash), v.k === 'trash');
   $('#nbs').innerHTML = S.nbs.map(b => `<div class="swipe" data-nb="${b.id}"><button class="del" tabindex="-1" aria-hidden="true">Elimina</button>` + item('q-' + b.id, `<i style="--c:${b.color}"></i>`, b.name, act(n => !n.trash && n.nb === b.id), v.k === 'nb' && v.id === b.id).replace('<a ', '<a draggable="false" ') + '</div>').join('') || '<p>Crea un quaderno per ogni materia.</p>';
   const bk = pref.get('backup', 0);
   $('#bkInfo').textContent = bk ? 'Ultimo: ' + dateIt(bk) : 'Mai fatto';
@@ -36,7 +36,6 @@ function side() {
 function home() {
   side();
   const v = S.view;
-  if (v.k === 'review') return review();
   const nb = v.k === 'nb' && nbOf(v.id), q = S.q.trim().toLowerCase();
   S.from = nb ? nb.id : null;
   let list = S.notes.filter(n => v.k === 'trash' ? n.trash : !n.trash && (!nb || q || n.nb === nb.id));
@@ -46,10 +45,8 @@ function home() {
     return n.title.toLowerCase().includes(q);
   });
   list.sort((a, b) => b.updated - a.updated);
-  const due = liveCards().filter(c => isDue(c) && (!nb || c.nb === nb.id)).length;
   $('#view').innerHTML = `<div class="head">${nb && !q ? `<button id="nbCover" aria-label="Modifica quaderno">${coverHtml(nb, false)}</button>` : ''}<h1>${q ? 'Risultati' : v.k === 'trash' ? 'Cestino' : nb ? esc(nb.name) : 'Le tue note'}</h1>${nb && !q ? `<button class="ic" id="nbEdit" aria-label="Modifica quaderno">${icon('edit')}</button>` : ''}
     ${v.k === 'trash' && list.length ? '<button class="btn bad" id="emptyT">Svuota cestino</button>' : ''}</div>
-    ${due && !q && v.k !== 'trash' ? `<button id="dueBar"><b>${due}</b><span>${due === 1 ? 'carta' : 'carte'} da ripassare oggi</span><strong>Inizia</strong></button>` : ''}
     ${v.k === 'all' && !q ? `<h2 class="sec">Quaderni</h2><div class="shelf">${S.nbs.map(b => `<a href="#q-${b.id}" draggable="false">${coverHtml(b)}<small>${plural(S.notes.filter(n => !n.trash && n.nb === b.id).length, 'nota', 'note')}</small></a>`).join('')}<button id="nbNew"><span>${icon('plus')}</span><small>Nuovo quaderno</small></button></div>${list.length ? '<h2 class="sec">Note recenti</h2>' : ''}` : ''}
     <div class="grid">${list.map(n => { const b = nbOf(n.nb), h = hit[n.id]; return `<article style="--c:${b ? b.color : '#8a93a8'}"><a href="#n-${n.id}" data-pid="${h?.pid || ''}"><div class="th">${n.thumb ? `<img src="${n.thumb}" alt="" loading="lazy">` : ''}</div>
       <h3>${esc(n.title || 'Senza titolo')}</h3>${h ? `<p class="hit">Pagina ${h.n}: ${esc(h.a)}<mark>${esc(h.m)}</mark>${esc(h.b)}</p>` : `<p>${b ? esc(b.name) + ', ' : ''}${dateIt(n.updated)}, ${plural(n.pages.length, 'pagina', 'pagine')}</p>`}</a>
@@ -65,7 +62,7 @@ async function thumbs(list) {
   }
   if (!E.note) freeAssets();
 }
-$('#q').oninput = e => { S.q = e.target.value; if (S.view.k === 'review' && S.q) S.view = { k: 'all' }; clearTimeout(home.t); home.t = setTimeout(home, 120); };
+$('#q').oninput = e => { S.q = e.target.value; clearTimeout(home.t); home.t = setTimeout(home, 120); };
 $('#newNote').onclick = async () => {
   const nb = S.view.k === 'nb' && nbOf(S.view.id);
   let sh = nb?.sheet;
@@ -155,45 +152,23 @@ async function wipe(n) {
 $('#view').onclick = async e => {
   const t = e.target, m = t.closest('[data-m]'), a = t.closest('a[data-pid]');
   if (a) { route.pid = a.dataset.pid || null; return; }
-  if (t.closest('#dueBar')) return study(S.view.k === 'nb' ? S.view.id : null);
   if (t.closest('#nbNew')) return editNb();
   if (t.closest('#nbEdit,#nbCover')) return editNb(nbOf(S.view.id));
-  if (t.closest('#emptyT')) { if (await confirmBad('Svuotare il cestino?', 'Note, audio e carte collegate vengono eliminati per sempre.', 'Svuota')) { for (const n of S.notes.filter(n => n.trash)) await wipe(n); home(); } return; }
+  if (t.closest('#emptyT')) { if (await confirmBad('Svuotare il cestino?', 'Note e audio vengono eliminati per sempre.', 'Svuota')) { for (const n of S.notes.filter(n => n.trash)) await wipe(n); home(); } return; }
   if (m) {
     const n = S.notes.find(x => x.id === m.dataset.m);
     const v = await dialog(n.title || 'Nota', `<div class="menu">${n.trash ? `<button data-v="res">${icon('restore')}Ripristina</button><button data-v="kill" class="bad">${icon('trash')}Elimina per sempre</button>` :
-      `<button data-v="gen">${icon('magic')}Crea carte da ripasso</button><button data-v="ren">${icon('edit')}Rinomina</button><button data-v="dup">${icon('copy')}Duplica</button><button data-v="bin" class="bad">${icon('trash')}Sposta nel cestino</button>`}</div>
+      `<button data-v="ren">${icon('edit')}Rinomina</button><button data-v="dup">${icon('copy')}Duplica</button><button data-v="bin" class="bad">${icon('trash')}Sposta nel cestino</button>`}</div>
       ${n.trash ? '' : `<label class="fld">Quaderno<select id="mvNb"><option value="">Nessuno</option>${S.nbs.map(b => `<option value="${b.id}" ${b.id === n.nb ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>`}`, null, d => {
       const s = $('#mvNb', d); if (s) s.onchange = async () => { n.nb = s.value || null; await DB.put('notes', n); for (const c of S.cards) if (c.note === n.id) { c.nb = n.nb; await DB.put('cards', c); } d.close(); home(); };
     });
-    if (v === 'gen') genCards([n]);
     if (v === 'bin') { n.trash = Date.now(); await DB.put('notes', n); home(); toast('Nota nel cestino.', ['Annulla', async () => { n.trash = 0; await DB.put('notes', n); home(); }]); }
     if (v === 'res') { n.trash = 0; await DB.put('notes', n); home(); }
-    if (v === 'kill' && await confirmBad('Eliminare per sempre?', 'Anche audio e carte collegate.', 'Elimina')) { await wipe(n); home(); }
+    if (v === 'kill' && await confirmBad('Eliminare per sempre?', 'Anche l\'audio registrato.', 'Elimina')) { await wipe(n); home(); }
     if (v === 'ren' && await dialog('Rinomina', `<label class="fld">Titolo<input id="rn" value="${esc(n.title)}" autocomplete="off"></label>`, [{ t: 'Salva', v: 'ok', pri: 1 }], () => $('#rn').select())) { n.title = $('#rn').value.trim(); await DB.put('notes', n); home(); }
     if (v === 'dup') { const ps = (await Promise.all(n.pages.map(p => DB.get('pages', p)))).map(({ id, note, ...p }) => p); await createNote({ title: n.title + ' (copia)', nb: n.nb, sheet: n.sheet, thumb: n.thumb }, ps); home(); }
   }
-  const c = t.closest('[data-card]'); if (c) { await editCard(S.cards.find(k => k.id === c.dataset.card)); home(); }
-  const dk = t.closest('[data-deck]'); if (dk) study(dk.dataset.deck || null, dk.dataset.all === '1');
-  if (t.closest('#addCard')) { await editCard({ id: uid(), nb: S.nbs[0]?.id || null, note: null, q: '', a: '', reps: 0, ivl: 0, ease: 2.5, due: Date.now() }, true); home(); }
 };
-
-async function editCard(c, isNew) {
-  const src = c.note && S.notes.find(n => n.id === c.note);
-  const pic = (u, t) => u ? `<img src="${u}" alt="${t}">` : '';
-  const v = await dialog(isNew ? 'Nuova carta' : 'Modifica carta', `<label class="fld">Domanda<textarea id="cq" rows="2" placeholder="${c.qi ? 'Facoltativa: la domanda è lo schema coperto' : 'Cosa vuoi chiederti?'}">${esc(c.q)}</textarea></label>${pic(c.qi, 'Domanda')}
-    <label class="fld">Risposta<textarea id="ca" rows="2" placeholder="${c.ai ? 'Facoltativa: la risposta è il ritaglio' : 'Scrivi la risposta'}">${esc(c.a)}</textarea></label>${pic(c.ai, 'Risposta')}
-    <label class="fld">Quaderno<select id="cn"><option value="">Nessuno</option>${S.nbs.map(b => `<option value="${b.id}" ${b.id === c.nb ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
-    ${src && !isNew ? `<button type="button" class="btn" data-v="src">Apri la nota di origine</button>` : ''}`, [...(isNew ? [] : [{ t: 'Elimina', v: 'del', bad: 1 }]), { t: 'Salva', v: 'ok', pri: 1 }], () => $('#cq').focus());
-  if (v === 'src') { route.pid = c.page; go('n-' + c.note); }
-  if (v === 'del') await dropCard(c);
-  if (v === 'ok') {
-    const q = $('#cq').value.trim(), a = $('#ca').value.trim();
-    if (!q && !c.qi || !a && !c.ai) { toast('Servono una domanda e una risposta.'); return editCard({ ...c, q, a }, isNew); }
-    const k = { ...c, q, a, nb: $('#cn').value || null }; if (a !== c.a) delete k.keys, delete k.opts; S.cards = [...S.cards.filter(x => x.id !== c.id), k]; await DB.put('cards', k);
-    if (isNew) toast('Carta aggiunta al ripasso.');
-  }
-}
 
 /* Timer 25/5 */
 const T = pref.get('timer', { mode: 'c', left: 1500, end: 0 }), LEN = { c: 1500, p: 300 };
@@ -254,14 +229,13 @@ async function seed() {
     tp(612, 296, 150, 38), tp(204, 202, 88, 38), tp(612, 422, 176, 72), tp(612, 546, 122, 38),
     tx(60, 696, 700, 34, B, 'Da ricordare'),
     tx(60, 740, 700, 26, B, 'Il mitocondrio produce energia sotto forma di ATP\ncon la respirazione cellulare. Il nucleo custodisce il DNA.\nI ribosomi (i puntini) costruiscono le proteine.'),
-    tx(60, 880, 700, 26, G, 'Prova tu: cerchia il disegno con il lazo e scegli "Crea carta".')];
+    tx(60, 880, 700, 26, G, 'Prova tu: cerchia il disegno con il lazo e spostalo.')];
   const nb = { id: uid(), name: 'Biologia', color: COLORS[2], cover: { k: 'foglie' }, sheet: DEF, created: Date.now() };
   await DB.put('notebooks', nb);
-  const pid = uid(), n = await createNote({ title: 'La cellula (esempio)', nb: nb.id, paper: 'quad' }, [{ id: pid, paper: 'quad', strokes: s, items }]);
-  for (const [q, a] of [['Che cosa produce il mitocondrio?', 'ATP, con la respirazione cellulare.'], ['Dove si trova il DNA in una cellula animale?', 'Nel nucleo, e in piccola parte nei mitocondri.'], ['Che cosa fanno i ribosomi?', 'Costruiscono le proteine.']])
-    await DB.put('cards', { id: uid(), nb: nb.id, note: n.id, page: pid, q, a, reps: 0, ivl: 0, ease: 2.5, due: Date.now() });
+  await createNote({ title: 'La cellula (esempio)', nb: nb.id, paper: 'quad' }, [{ paper: 'quad', strokes: s, items }]);
 }
 
+/* S.cards: carte della vecchia funzione di ripasso. Non si vedono più, ma restano nell'archivio e nel backup. */
 async function loadAll() {
   const [nbs, notes, cards] = await Promise.all(['notebooks', 'notes', 'cards'].map(s => DB.all(s)));
   S.nbs = nbs.sort((a, b) => a.created - b.created); S.notes = notes; S.cards = cards;
@@ -271,7 +245,7 @@ async function loadAll() {
   const ok = await DB.open();
   await loadAll();
   if (!S.notes.length && !S.nbs.length && (!ok || !pref.get('seeded', false))) { await seed(); pref.set('seeded', true); await loadAll(); }
-  tick(); await route(); setTimeout(() => fixCards().catch(() => { }), 600);
+  tick(); await route();
   if (!ok) toast('Archivio del browser non disponibile: in questa finestra le note non vengono salvate.');
   navigator.storage?.persist?.().catch(() => { });
   if ('serviceWorker' in navigator && !window.claude && location.protocol.startsWith('http')) {

@@ -233,18 +233,6 @@ async function composite(page, scale, tapes) {
   for (const it of page.items) if (it.k === 'tape' && (tapes ?? !it.open)) drawTape(x, it);
   return c;
 }
-async function crop(page, b, tapes, ask) {
-  const scale = clamp(1500 / Math.max(b.w, b.h), 1, 2), full = await composite(page, scale, tapes);
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(b.w * scale)); c.height = Math.max(1, Math.round(b.h * scale));
-  const x = c.getContext('2d');
-  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-  x.drawImage(full, -Math.round(b.x * scale), -Math.round(b.y * scale));
-  full.width = 0;
-  if (ask) { const h = clamp(ask.h * .8, 16, 44) * scale; x.fillStyle = '#161a28'; x.font = `700 ${h}px Gabarito, system-ui`; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = h * .22; x.lineJoin = 'round'; x.strokeStyle = '#ffdf3d'; const q = [(ask.x + ask.w / 2 - b.x) * scale, (ask.y + ask.h / 2 - b.y) * scale]; x.strokeText('?', ...q); x.fillText('?', ...q); }
-  return c.toDataURL('image/jpeg', .85);
-}
-
 /* Geometria */
 function bounds(st) {
   let a = 1e9, b = 1e9, c = -1e9, d = -1e9;

@@ -12,10 +12,11 @@ Dopo la prima apertura funziona anche senza rete. Serve iPadOS 16.4 o successivo
 
 ## File
 
-- `data.js`: archivio sul dispositivo (IndexedDB), backup, calcolo del ripasso
+- `data.js`: archivio sul dispositivo (IndexedDB), backup
 - `ink.js`: tratti, carta, PDF, forme, esportazione
 - `editor.js`: Apple Pencil, strumenti, lazo, audio sincronizzato
-- `app.js`: schermata principale, carte, timer
+- `indice.js`: indice della nota
+- `app.js`: schermata principale, timer
 - `sw.js`: uso offline. A ogni aggiornamento cambia il numero in `V`.
 
 ## Licenze incluse

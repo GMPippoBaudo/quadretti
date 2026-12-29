@@ -21,7 +21,7 @@ const I = {
   back: 'M15 5l-7 7 7 7', undo: 'M8 5L4 9l4 4M4 9h10a5.5 5.5 0 010 11h-3', redo: 'M16 5l4 4-4 4M20 9H10a5.5 5.5 0 000 11h3',
   search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.5 4.5', mic: 'M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v4',
   more: 'M5 11a1 1 0 100 2 1 1 0 000-2zM12 11a1 1 0 100 2 1 1 0 000-2zM19 11a1 1 0 100 2 1 1 0 000-2z', pdf: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6', save: 'M12 4v11M7.5 11l4.5 4.5 4.5-4.5M4 20h16',
-  notes: 'M6 3h12v18H6zM9.5 8h5M9.5 12h5', cards: 'M4 8h12v12H4zM8 8V4h12v12h-4', trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5',
+  notes: 'M6 3h12v18H6zM9.5 8h5M9.5 12h5', trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5',
   pen: 'M4 20l1.2-4.6L16 4.6l3.4 3.4L8.6 18.8zM13.5 7.1l3.4 3.4', hi: 'M9 14l-3 3v2h5l2-2M9 14l8-10 4 3.5-8 9.5zM3 21h9',
   era: 'M8 19l-4.5-4.5 10-10L20 11l-8 8zM8.5 9.5l6.5 6.5M8 19h12', lasso: 'M12 4c5 0 8.5 2.2 8.5 5.5S17 15 12 15 3.5 12.8 3.5 9.5 7 4 12 4zM7 14.2c-1.6 1.6-.8 3.6 1 3.3 2-.3 2.3 1.500.8 3.500',
   text: 'M5 7V4.500h14V7M12 4.500v15M9 19.500h6', tape: 'M3 8h18v8H3zM8 8l-3 8M13 8l-3 8M18 8l-3 8', play: 'M7 4.500l12 7.500-12 7.500z', pause: 'M8 5v14M16 5v14',
@@ -123,31 +123,6 @@ async function shareFile(blob, name) {
     return true;
   } catch (e) { if (e?.name !== 'AbortError') toast('File non salvato.'); return false; }
 }
-
-/* Ripetizione dilazionata (variante di SM-2). g: 0 di nuovo, 1 difficile, 2 bene, 3 facile */
-const dayStart = (add = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + add); return d.getTime(); };
-/* Giorni che mancano all'esame del quaderno (null se non c'è una data) */
-function examLeft(id, date = nbOf(id)?.exam) {
-  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(date || '');
-  return m ? Math.round((new Date(+m[1], m[2] - 1, +m[3]) - dayStart()) / 864e5) : null;
-}
-/* Con un esame vicino gli intervalli si accorciano, così ogni carta torna prima della data */
-function nextIvl(c, g) { const v = baseIvl(c, g), left = examLeft(c.nb); return v && left > 0 ? Math.min(v, Math.max(1, Math.ceil(left / 2))) : v; }
-function baseIvl(c, g) {
-  if (g === 0) return 0;
-  const ease = c.ease || 2.5;
-  if (!c.reps) return [0, 1, 1, 4][g];
-  if (g === 1) return Math.max(1, Math.round(c.ivl * 1.2));
-  const base = c.reps === 1 ? 3 : Math.max(c.ivl + 1, Math.round(c.ivl * ease));
-  return g === 2 ? base : Math.round(base * 1.3) + 1;
-}
-function grade(c, g) {
-  const ivl = nextIvl(c, g);
-  const ease = clamp((c.ease || 2.5) + [-.2, -.15, 0, .15][g], 1.3, 3);
-  return { ...c, ivl, ease, reps: g ? (c.reps || 0) + 1 : 0, lapses: (c.lapses || 0) + (g ? 0 : 1), due: g ? dayStart(ivl) : Date.now(), seen: Date.now() };
-}
-const isDue = c => (c.due || 0) <= Date.now();
-const liveCards = () => S.cards.filter(c => { const n = c.note && S.notes.find(n => n.id === c.note); return !n || !n.trash; });
 
 /* Backup completo in un solo file */
 const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });

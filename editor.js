@@ -29,7 +29,7 @@ async function openNote(id, pid) {
   note.pages = note.pages.filter(p => E.pages.has(p));
   E.note = note; E.undo = []; E.redo = []; E.sel = null; E.dim = null;
   if (!note.pages.length) note.pages = [newPage().id];
-  $('#home').hidden = true; $('#editor').hidden = false; $('#study').hidden = true;
+  $('#home').hidden = true; $('#editor').hidden = false;
   $('#title').value = note.title;
   E.z = fitZ(E.pages.get(pid) || E.pages.get(note.pages[0])); E.fit = true; E.dk = undefined;
   layout(); drawTools(); applyFinger();
@@ -48,7 +48,6 @@ async function closeNote() {
   await flush();
   for (const id of E.pages.keys()) if (!n.pages.includes(id)) await DB.del('pages', id);
   if (E.touched || !n.thumb) await makeThumb(n, E.pages.get(n.pages[0]));
-  if (E.touched) setTimeout(() => offerCards(n), 700);
   E.touched = false; E.note = null;
   io.disconnect(); E.sh.forEach(s => unmount(s)); E.sh.clear(); pagesEl.replaceChildren(); live.width = live.height = 0; freeAssets();
   $('#editor').hidden = true; $('#home').hidden = false;
@@ -481,7 +480,6 @@ function lassoEnd(a) {
   const xs = a.poly.map(q => q[0]), ys = a.poly.map(q => q[1]);
   const W = wOf(a.s.p), area = rect(clamp(Math.min(...xs), 0, W), clamp(Math.min(...ys), 0, a.s.p.h), clamp(Math.max(...xs), 0, W), clamp(Math.max(...ys), 0, a.s.p.h));
   if (st.length || it.length) select(a.s, st.map(t => t.id), it.map(i => i.id), area);
-  else if (area.w > 30 && area.h > 20) select(a.s, [], [], area); // area di un PDF: utile per le carte
 }
 function select(s, st, it, area) {
   let x = 1e9, y = 1e9, x2 = -1e9, y2 = -1e9;
@@ -495,7 +493,7 @@ function select(s, st, it, area) {
   const o = $('.over', s.el), top = box.y * E.z > 64;
   o.innerHTML = `<div class="sel" style="left:${u(box.x)};top:${u(box.y)};width:${u(box.w)};height:${u(box.h)}">${empty ? '' : '<b class="grip" aria-hidden="true"></b>'}</div>
     <div class="selbar" style="left:${u(clamp(box.x + box.w / 2, 190 / E.z, Math.max(190 / E.z, wOf(s.p) - 190 / E.z)))};top:${u(top ? box.y : box.y + box.h)};transform:translate(-50%,${top ? 'calc(-100% - 10px)' : '18px'})">
-    <button data-a="card">${icon('cards')}Crea carta</button>${st.length ? `<button data-a="fix">${icon('magic')}Abbellisci</button>` : ''}${empty ? '' : `<button data-a="dup" aria-label="Duplica">${icon('copy')}</button><button data-a="del" aria-label="Elimina">${icon('trash')}</button>`}</div>`;
+    ${st.length ? `<button data-a="fix">${icon('magic')}Abbellisci</button>` : ''}${empty ? '' : `<button data-a="dup" aria-label="Duplica">${icon('copy')}</button><button data-a="del" aria-label="Elimina">${icon('trash')}</button>`}</div>`;
 }
 function clearSel() { if (!E.sel) return; $('.over', E.sel.s.el).innerHTML = ''; E.sel = null; liveOff(); }
 pagesEl.addEventListener('click', async e => {
@@ -509,14 +507,6 @@ pagesEl.addEventListener('click', async e => {
     const m = xf({ dx: 24, dy: 24, k: 1 }, q.box), ns = p.strokes.filter(t => q.st.has(t.id)).map(t => ({ ...m.st(t), id: uid() })), ni = p.items.filter(i => q.it.has(i.id)).map(i => ({ ...m.it(i), id: uid() }));
     p.strokes = [...p.strokes, ...ns]; p.items = [...p.items, ...ni]; ink(q.s); items(q.s); if (ni.some(i => i.k === 'img')) bg(q.s); changed(p.id);
     select(q.s, ns.map(t => t.id), ni.map(i => i.id));
-  }
-  if (b.dataset.a === 'card') {
-    const pad = 8, a = q.st.size + q.it.size ? { x: Math.min(q.box.x, q.area.x), y: Math.min(q.box.y, q.area.y), x2: Math.max(q.box.x + q.box.w, q.area.x + q.area.w), y2: Math.max(q.box.y + q.box.h, q.area.y + q.area.h) } : { ...q.area, x2: q.area.x + q.area.w, y2: q.area.y + q.area.h };
-    const W = wOf(p), x = clamp(a.x - pad, 0, W), y = clamp(a.y - pad, 0, p.h), box = { x, y, w: clamp(a.x2 + pad, 0, W) - x, h: clamp(a.y2 + pad, 0, p.h) - y };
-    const hasTape = p.items.some(i => i.k === 'tape' && i.x < box.x + box.w && i.x + i.w > box.x && i.y < box.y + box.h && i.y + i.h > box.y);
-    clearSel();
-    const ai = await crop(p, box, false), qi = hasTape ? await crop(p, box, true) : null;
-    await editCard({ id: uid(), nb: E.note.nb, note: E.note.id, page: p.id, q: '', a: '', qi, ai, reps: 0, ivl: 0, ease: 2.5, due: Date.now() }, true);
   }
 });
 function delSel() {
@@ -733,7 +723,7 @@ function drawTools() {
     t === 'era' ? `<button class="chip" data-m="parte" aria-pressed="${E.eraMode === 'parte'}">Precisa</button><button class="chip" data-m="tratto" aria-pressed="${E.eraMode === 'tratto'}">Tratto intero</button><hr>` + ws([[5, 'Piccola'], [10, 'Media'], [20, 'Grande']], E.eraW, 'era') :
     t === 'text' ? sw(INKS, E.penC) + custom() + '<hr>' + [[20, 'Piccolo'], [26, 'Medio'], [38, 'Titolo']].map(([s, n]) => `<button class="chip" data-s="${s}" aria-pressed="${s === E.txtS}">${n}</button>`).join('') + `<small>${E.edit ? 'Tocca fuori per finire' : 'Tocca la pagina per scrivere'}</small>` :
     t === 'tape' ? '<button class="chip" data-tp="0">Copri tutto</button><button class="chip" data-tp="1">Scopri tutto</button><small>Trascina per coprire, tocca per scoprire</small>' :
-    '<small>Cerchia per spostare o creare una carta. 3 dita in basso: copia e incolla</small>';
+    '<small>Cerchia per selezionare e spostare. 3 dita in basso: copia e incolla</small>';
 }
 $('#toolset').onclick = e => { const b = e.target.closest('[data-t]'); if (b) setTool(b.dataset.t); };
 $('#opts').addEventListener('pointerdown', e => { if (E.edit) e.preventDefault(); });
@@ -755,7 +745,7 @@ $('#undo').onclick = doUndo; $('#redo').onclick = doRedo;
 $('#title').oninput = e => { E.note.title = e.target.value; changed(); };
 $('#title').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 addEventListener('keydown', e => {
-  if (!E.note || $('#dlg').open || !$('#study').hidden) return;
+  if (!E.note || $('#dlg').open) return;
   if (e.key === 'Escape') { $('#penPanel').hidden || togglePen(false); $('#toc').hidden || toggleToc(false); commitText(); clearSel(); return; }
   if (e.target.closest('input,textarea,[contenteditable],select')) return;
   const k = e.key.toLowerCase();
@@ -796,7 +786,7 @@ $('#more').onclick = async () => {
   commitText(); clearSel();
   const n = E.note, v = await dialog('Nota', `<div class="menu">
     <button data-v="img">${icon('plus')}Aggiungi immagine o foto</button><button data-v="pdf">${icon('pdf')}Aggiungi pagine da un PDF</button>
-    <button data-v="sheet">${icon('notes')}Carta, colore e formato</button><button data-v="gen">${icon('magic')}Crea carte da ripasso</button><button data-v="out">${icon('save')}Esporta in PDF</button></div>
+    <button data-v="sheet">${icon('notes')}Carta, colore e formato</button><button data-v="out">${icon('save')}Esporta in PDF</button></div>
     <label class="fld">Quaderno<select id="mNb"><option value="">Nessuno</option>${S.nbs.map(b => `<option value="${b.id}" ${b.id === n.nb ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
     <label class="chk"><input type="checkbox" id="mFing" ${E.finger ? 'checked' : ''}>Disegna anche con il dito</label>`, [{ t: 'Fatto', v: 'ok', pri: 1 }], d => {
     $('#mNb').onchange = e => { n.nb = e.target.value || null; S.cards.filter(c => c.note === n.id).forEach(c => { c.nb = n.nb; DB.put('cards', c); }); changed(); };
@@ -805,7 +795,6 @@ $('#more').onclick = async () => {
   if (v === 'img') $('#fImg').click();
   if (v === 'pdf') { pdfTarget = n.id; $('#fPdf').click(); }
   if (v === 'sheet') sheetMenu();
-  if (v === 'gen') genCards([n]);
   if (v === 'out') exportPdf();
 };
 async function exportPdf() {

@@ -40,7 +40,7 @@ async function openNote(id, pid) {
 async function closeNote() {
   const n = E.note;
   if (!n) return;
-  commitText(); clearSel();
+  commitText(); E.drag?.cancel(); clearSel(); closeClip();
   if (REC.mr) await stopRec();
   stopPlay(); $('#audio').hidden = true; $('#penPanel').hidden = true; clearTimeout(E.alT); E.al = null;
   await flush();
@@ -88,7 +88,7 @@ addEventListener('pagehide', () => { commitText(); flush(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) { commitText(); flush(); } });
 
 /* Pagine: i canvas esistono solo vicino allo schermo, così anche un PDF lungo sta in memoria */
-const io = new IntersectionObserver(es => es.forEach(e => { const s = E.sh.get(e.target.dataset.p); if (s) e.isIntersecting ? mount(s) : unmount(s); }), { root: scroller, rootMargin: '500px 0px' });
+const io = new IntersectionObserver(es => es.forEach(e => { const s = E.sh.get(e.target.dataset.p); if (s) e.isIntersecting ? mount(s) : E.drag?.s !== s && unmount(s); }), { root: scroller, rootMargin: '500px 0px' });
 function layout() {
   io.disconnect();
   E.sh.forEach(s => { if (!E.note.pages.includes(s.p.id)) { unmount(s); E.sh.delete(s.p.id); } });
@@ -172,7 +172,7 @@ async function pageMenu() {
 /* Annulla e ripristina: tratti ed elementi sono immutabili, quindi basta conservare gli array */
 const GEO = ['w', 'h', 'paper', 'col', 'fmt', 'land'];
 const state = (pid, all) => { const p = pid && E.pages.get(pid); return { pages: E.note.pages, pid, s: p && p.strokes, i: p && p.items, g: p && GEO.map(k => p[k]), all: all?.map(id => state(id)) }; };
-function snap(pid) { E.undo.push(state(pid)); if (E.undo.length > 200) E.undo.shift(); E.redo = []; undoUi(); }
+function snap(pid, all) { E.undo.push(state(pid, all)); if (E.undo.length > 200) E.undo.shift(); E.redo = []; undoUi(); }
 function undoUi() { $('#undo').disabled = !E.undo.length; $('#redo').disabled = !E.redo.length; }
 function step(from, to) {
   commitText(); clearSel();
@@ -219,12 +219,13 @@ let lastType = 'mouse', pinch = null, G = null, penUp = 0;
 scroller.addEventListener('pointerdown', e => { lastType = e.pointerType; }, true);
 const drawing = () => E.act && E.act.tool !== 'tap';
 scroller.addEventListener('touchstart', e => {
-  if (e.target.closest('.editing,.addpage,.selbar')) return;
-  if (E.act?.ptr === 'pen') { if (e.cancelable) e.preventDefault(); return; } // mano appoggiata mentre si scrive
+  if (e.touches.length === 1 && e.target.closest('.editing,.addpage,.selbar')) return;
+  if (E.act?.ptr === 'pen' || E.drag?.ptr === 'pen') { if (e.cancelable) e.preventDefault(); return; } // mano appoggiata mentre si scrive
   const now = Date.now(), n = e.touches.length;
   if (n === 1 || !G) G = { t: now, n, at: {}, moved: false };
   G.n = Math.max(G.n, n);
   for (const t of e.changedTouches) G.at[t.identifier] = [t.clientX, t.clientY];
+  if (n > 1) E.drag?.cancel(); // più dita: non è uno spostamento
   if (n > 2) { cancelAct(); pinch = null; if (e.cancelable) e.preventDefault(); }
   else if (n === 2) {
     cancelAct(); if (e.cancelable) e.preventDefault();
@@ -234,7 +235,11 @@ scroller.addEventListener('touchstart', e => {
 }, { passive: false });
 scroller.addEventListener('touchmove', e => {
   if (G) for (const t of e.touches) { const o = G.at[t.identifier]; if (o && Math.hypot(t.clientX - o[0], t.clientY - o[1]) > 12) G.moved = true; }
-  if (pinch && e.touches.length === 2) {
+  if (G?.n === 3 && e.touches.length === 3) { // tre dita verso il basso: taglia, copia, incolla
+    if (e.cancelable) e.preventDefault();
+    const at = [...e.touches].map(t => [t, G.at[t.identifier]]);
+    if (!G.clip && at.every(([t, o]) => o && t.clientY - o[1] > 36 && t.clientY - o[1] > Math.abs(t.clientX - o[0]) * 1.3)) { G.clip = G.moved = true; openClip(at.reduce((v, q) => v + q[1][0], 0) / 3, at.reduce((v, q) => v + q[1][1], 0) / 3); }
+  } else if (pinch && e.touches.length === 2) {
     if (e.cancelable) e.preventDefault();
     if (!pinch.on) { // sotto i 12 px può ancora essere un tocco con due dita
       if (!G?.moved) return;
@@ -263,16 +268,16 @@ const pos = (e, r) => [r1((e.clientX - r.left) / E.z), r1((e.clientY - r.top) / 
 pagesEl.addEventListener('pointerdown', e => {
   if (e.pointerType === 'pen' && E.finger && !pref.get('fingerSet', false)) { E.finger = false; pref.set('finger', false); applyFinger(); toast('Apple Pencil rilevata: ora il dito scorre la pagina.'); }
   if (e.pointerType === 'pen' && (E.act?.ptr === 'touch' || pinch)) { cancelAct(); pinch = null; G = null; } // la penna vince sulla mano
-  if (e.button > 0 && e.pointerType === 'mouse' || E.act || pinch) return;
+  if (e.button > 0 && e.pointerType === 'mouse' || E.act || pinch || E.drag) return;
   const el = e.target.closest('.sheet');
   if (!el || e.target.closest('.editing,.sel,.selbar')) return;
   const s = E.sh.get(el.dataset.p), r = el.getBoundingClientRect(), [x, y] = pos(e, r);
-  const closed = !!(E.edit || E.sel);
-  commitText(); clearSel();
+  const closed = !!(E.edit || E.sel) || performance.now() - (closeClip.t ?? -1e4) < 60, prev = E.sel;
   const can = e.pointerType !== 'touch' || E.finger;
+  commitText(); if (can) clearSel(); // il dito che scorre la pagina non toglie la selezione
   let tool = can ? E.tool : 'tap';
   if (e.pointerType === 'pen' && e.buttons & 32) tool = 'era';
-  const a = E.act = { id: e.pointerId, ptr: e.pointerType, s, r, x, y, cx: e.clientX, cy: e.clientY, t: Date.now(), tool, closed, moved: false };
+  const a = E.act = { id: e.pointerId, ptr: e.pointerType, s, r, x, y, cx: e.clientX, cy: e.clientY, t: Date.now(), tool, closed, prev, moved: false };
   if (can) { try { el.setPointerCapture(e.pointerId); } catch { } }
   if (tool === 'pen' || tool === 'hi') {
     const o = pen(); clearTimeout(E.alT);
@@ -336,6 +341,7 @@ function endAct(e) {
   if (!a || e.pointerId !== a.id) return;
   E.act = null; clearTimeout(a.hold); if (a.ptr === 'pen') penUp = Date.now();
   const p = a.s.p, short = !a.moved && Date.now() - a.t < 450;
+  if (a.tool === 'tap' && !a.moved) clearSel();
   if (a.tool !== 'era' && short && tap(a)) { liveOff(); return; }
   if (a.st) {
     if (!a.shape) {
@@ -382,12 +388,19 @@ function cancelAct() {
   E.act = null; clearTimeout(a.hold); liveOff();
   if (a.did) { a.s.p.strokes = a.before.s; ink(a.s); }
   if (a.el) items(a.s);
+  if (a.prev && !E.sel) select(a.prev.s, [...a.prev.st], [...a.prev.it], a.prev.area); // era un gesto a più dita
 }
 pagesEl.addEventListener('pointerup', endAct);
 pagesEl.addEventListener('pointercancel', e => { if (E.act?.id === e.pointerId) cancelAct(); });
 
 const inBox = (i, x, y) => x >= i.x && x <= i.x + i.w && y >= i.y && y <= i.y + i.h;
-function textBox(s, i) { const d = $(`.txt [data-id="${i.id}"]`, s.el); return { ...i, h: d ? d.offsetHeight : i.s * 1.25 }; }
+function textBox(s, i) { const d = $(`.txt [data-id="${i.id}"]`, s.el); if (!d) return { ...i, h: i.s * 1.25 };
+  const g = document.createRange(); g.selectNodeContents(d); // largo quanto le parole, non quanto lo spazio per andare a capo
+  return { ...i, w: Math.min(i.w, Math.max(20, Math.ceil(g.getBoundingClientRect().width / E.z) + 1)), h: d.offsetHeight };
+}
+const textW = (s, l) => new Map(l.filter(i => i.k === 'text').map(i => [i.id, textBox(s, i).w]));
+/* Dopo uno spostamento il testo va a capo entro il bordo della pagina, senza cambiare le righe già scritte */
+const rewrap = (tw, k, W) => i => i.k === 'text' ? { ...i, w: Math.max(tw.get(i.id) * k + 1, Math.min(i.w, W - 8 - i.x)) } : i;
 function tap(a) {
   const { s, x, y } = a, p = s.p, last = f => [...p.items].reverse().find(f);
   if (a.tool === 'lasso') {
@@ -508,41 +521,136 @@ function xf({ dx, dy, k }, o) {
     it: i => ({ ...i, x: X(i.x), y: Y(i.y), w: i.w * k, ...(i.h ? { h: i.h * k } : {}), ...(i.s ? { s: i.s * k } : {}) })
   };
 }
+/* La pagina più vicina a un'altezza dello schermo */
+function sheetAt(y) {
+  let best = null, m = 1e9;
+  E.sh.forEach(s => { const r = s.el.getBoundingClientRect(), d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0; if (d < m) { m = d; best = s; } });
+  return best;
+}
+const keepIn = (x, w, W) => w > W + 8 ? x : clamp(x, -4, W - w + 4); // niente resta fuori dal foglio
+const fitIn = (b, p) => Math.min(1, (wOf(p) - 8) / b.w, (p.h - 8) / b.h);
+const reobserve = s => { io.unobserve(s.el); io.observe(s.el); };
+
+/* Porta la selezione in un punto di una pagina, la stessa o un'altra */
+function moveSel(q, to, x, y, k) {
+  const p = q.s.p, t = to.p, same = to === q.s, m = xf({ dx: x - q.box.x, dy: y - q.box.y, k }, q.box);
+  const mine = p.items.filter(v => q.it.has(v.id)), st = p.strokes.filter(v => q.st.has(v.id)).map(m.st), it = mine.map(m.it).map(rewrap(textW(q.s, mine), k, wOf(t))), im = it.some(v => v.k === 'img');
+  if (same) {
+    snap(p.id); const M = new Map([...st, ...it].map(v => [v.id, v])), put = l => l.map(v => M.get(v.id) || v);
+    p.strokes = put(p.strokes); p.items = put(p.items);
+  } else {
+    snap(null, [p.id, t.id]);
+    p.strokes = p.strokes.filter(v => !q.st.has(v.id)); p.items = p.items.filter(v => !q.it.has(v.id));
+    t.strokes = [...t.strokes, ...st]; t.items = [...t.items, ...it];
+  }
+  for (const s of same ? [to] : [q.s, to]) { ink(s); items(s); if (im) bg(s); changed(s.p.id); }
+  select(to, st.map(v => v.id), it.map(v => v.id));
+}
+
 pagesEl.addEventListener('pointerdown', e => {
   const d = e.target.closest('.sel'), q = E.sel;
   if (!d || !q || (!q.st.size && !q.it.size)) return;
   e.preventDefault(); e.stopPropagation();
-  const grip = e.target.closest('.grip'), p = q.s.p, x0 = e.clientX, y0 = e.clientY, T = { dx: 0, dy: 0, k: 1 };
-  d.setPointerCapture(e.pointerId); $('.selbar', q.s.el).hidden = true;
-  let on = false;
+  if (E.act || pinch || E.drag) return;
+  const grip = e.target.closest('.grip'), src = q.s, p = src.p, x0 = e.clientX, y0 = e.clientY, T = { dx: 0, dy: 0, k: 1 }, l0 = scroller.scrollLeft, t0 = scroller.scrollTop;
+  d.setPointerCapture(e.pointerId); $('.selbar', src.el).hidden = true;
+  let on = false, cx = x0, cy = y0, to = src, hi = y0, lo = y0; // hi e lo: quanto in alto e in basso è arrivato il dito
   const start = () => {
-    on = true; ink(q.s, q.st);
-    const g = liveOn(q.s); p.strokes.forEach(t => { if (q.st.has(t.id)) drawStroke(g, t, 1, p); });
+    on = true; ink(src, q.st); src.el.classList.add('lift'); pagesEl.classList.add('moving');
+    const g = liveOn(src), draw = () => p.strokes.forEach(t => { if (q.st.has(t.id)) drawStroke(g, t, 1, p); });
+    draw();
+    const im = p.items.filter(i => i.k === 'img' && q.it.has(i.id));
+    if (im.length) Promise.all(im.map(i => assetImg(i.a))).then(a => { if (E.drag !== D) return; g.clearRect(0, 0, wOf(p), p.h); a.forEach((v, n) => g.drawImage(v, im[n].x, im[n].y, im[n].w, im[n].h)); draw(); }).catch(() => { });
+    requestAnimationFrame(tick);
   };
-  const mv = v => {
-    if (!on) start();
-    if (grip) T.k = clamp(Math.max((q.box.w * E.z + v.clientX - x0) / (q.box.w * E.z), .1), .15, 8);
-    else { T.dx = (v.clientX - x0) / E.z; T.dy = (v.clientY - y0) / E.z; }
+  const paint = () => {
+    if (grip) T.k = clamp(Math.max((q.box.w * E.z + cx - x0) / (q.box.w * E.z), .1), .15, 8);
+    else { T.dx = (cx - x0 + scroller.scrollLeft - l0) / E.z; T.dy = (cy - y0 + scroller.scrollTop - t0) / E.z; }
     live.style.transformOrigin = `${q.box.x * E.z}px ${q.box.y * E.z}px`; live.style.transform = `translate(${T.dx * E.z}px,${T.dy * E.z}px) scale(${T.k})`;
     d.style.transformOrigin = '0 0'; d.style.transform = `translate(${T.dx * E.z}px,${T.dy * E.z}px) scale(${T.k})`;
     p.items.forEach(i => {
       if (!q.it.has(i.id) || i.k === 'img') return;
-      const el = $(`[data-id="${i.id}"]`, q.s.el), z = i.k === 'text' ? 1 : E.z; if (!el) return;
+      const el = $(`[data-id="${i.id}"]`, src.el), z = i.k === 'text' ? 1 : E.z; if (!el) return;
       el.style.transformOrigin = `${(q.box.x - i.x) * z}px ${(q.box.y - i.y) * z}px`; el.style.transform = `translate(${T.dx * z}px,${T.dy * z}px) scale(${T.k})`;
     });
+    if (grip) return;
+    const n = sheetAt(src.el.getBoundingClientRect().top + (q.box.y + q.box.h / 2 + T.dy) * E.z);
+    if (n !== to) { to.el.classList.remove('drop'); to = n; if (to !== src) to.el.classList.add('drop'); }
+  };
+  // vicino al bordo alto o basso la nota scorre da sola
+  let last = 0, rest = 0;
+  const tick = now => {
+    if (E.drag !== D) return;
+    const dt = Math.min(now - (last || now), 50) / 1000; last = now;
+    const R = scroller.getBoundingClientRect(), m = 70, v = cy < R.top + m && cy < lo - 10 ? cy - R.top - m : cy > R.bottom - m && cy > hi + 10 ? cy - R.bottom + m : 0;
+    if (v && !grip) { rest += (350 + Math.min(Math.abs(v), 90) * 14) * dt; const px = Math.floor(rest); rest -= px; scroller.scrollTop += Math.sign(v) * px; paint(); }
+    requestAnimationFrame(tick);
+  };
+  const mv = v => {
+    if (v.pointerId !== e.pointerId) return;
+    cx = v.clientX; cy = v.clientY; hi = Math.min(hi, cy); lo = Math.max(lo, cy);
+    if (!on) { if (Math.hypot(cx - x0, cy - y0) < 4) return; start(); }
+    paint();
   };
   const up = v => {
+    if (v.pointerId !== undefined && v.pointerId !== e.pointerId) return;
     d.removeEventListener('pointermove', mv); d.removeEventListener('pointerup', up); d.removeEventListener('pointercancel', up);
-    if (!on || E.sel !== q) { const b = $('.selbar', q.s.el); if (b) b.hidden = false; return; }
-    if (v.type === 'pointerup') {
-      snap(p.id); const m = xf(T, q.box);
-      p.strokes = p.strokes.map(t => q.st.has(t.id) ? m.st(t) : t); p.items = p.items.map(i => q.it.has(i.id) ? m.it(i) : i); changed(p.id);
-      if (p.items.some(i => q.it.has(i.id) && i.k === 'img')) bg(q.s);
-    }
-    liveOff(); ink(q.s); items(q.s); select(q.s, [...q.st], [...q.it]);
+    E.drag = null; if (D.ptr === 'pen') penUp = Date.now();
+    src.el.classList.remove('lift'); to.el.classList.remove('drop'); pagesEl.classList.remove('moving');
+    if (!on) { const b = $('.selbar', src.el); if (b) b.hidden = false; return; }
+    const a = src.el.getBoundingClientRect(), b = to.el.getBoundingClientRect();
+    liveOff();
+    if (E.sel === q && v.type === 'pointerup') {
+      if (grip) moveSel(q, src, q.box.x, q.box.y, T.k);
+      else {
+        const k = to === src ? 1 : fitIn(q.box, to.p), w = q.box.w * k, h = q.box.h * k;
+        moveSel(q, to, keepIn(q.box.x + T.dx + (a.left - b.left) / E.z + (q.box.w - w) / 2, w, wOf(to.p)), keepIn(q.box.y + T.dy + (a.top - b.top) / E.z + (q.box.h - h) / 2, h, to.p.h), k);
+      }
+    } else { ink(src); items(src); if (E.sel === q) select(src, [...q.st], [...q.it]); }
+    if (E.sh.has(p.id)) reobserve(src);
   };
+  const D = E.drag = { s: src, ptr: e.pointerType, cancel: () => up({ type: 'pointercancel' }) };
   d.addEventListener('pointermove', mv); d.addEventListener('pointerup', up); d.addEventListener('pointercancel', up);
 }, true);
+
+/* Taglia, copia e incolla: tre dita verso il basso. Gli appunti valgono anche in un'altra nota */
+let CLIP = null, clipAt = null;
+const clipEl = $('#clip'), hasSel = () => !!E.sel && E.sel.st.size + E.sel.it.size > 0;
+function openClip(x, y) {
+  if (!hasSel() && !CLIP) { toast('Prima seleziona qualcosa con il lazo.'); return; }
+  clipAt = { x, y };
+  for (const k of ['cut', 'copy']) $(`[data-k=${k}]`, clipEl).disabled = !hasSel();
+  $('[data-k=paste]', clipEl).disabled = !CLIP;
+  clipEl.hidden = false;
+  const R = scroller.getBoundingClientRect(), w = clipEl.offsetWidth, h = clipEl.offsetHeight;
+  clipEl.style.left = clamp(x - w / 2, 10, innerWidth - w - 10) + 'px'; clipEl.style.top = clamp(y - h - 24, R.top + 10, R.bottom - h - 10) + 'px';
+}
+function closeClip() { if (!clipEl.hidden) { clipEl.hidden = true; closeClip.t = performance.now(); } }
+function copySel() {
+  if (!hasSel()) return false;
+  const q = E.sel, it = q.s.p.items.filter(i => q.it.has(i.id));
+  CLIP = { st: q.s.p.strokes.filter(t => q.st.has(t.id)), it, tw: textW(q.s, it), box: { ...q.box } };
+  return true;
+}
+function pasteSel(at) {
+  if (!CLIP) return;
+  const R = scroller.getBoundingClientRect(), { x, y } = at || { x: R.left + R.width / 2, y: R.top + R.height / 2 };
+  commitText(); clearSel();
+  const s = sheetAt(y), p = s.p, r = s.el.getBoundingClientRect(), b = CLIP.box, k = fitIn(b, p), w = b.w * k, h = b.h * k;
+  const m = xf({ dx: keepIn((x - r.left) / E.z - w / 2, w, wOf(p)) - b.x, dy: keepIn((y - r.top) / E.z - h / 2, h, p.h) - b.y, k }, b), fresh = f => v => ({ ...f(v), id: uid() });
+  const st = CLIP.st.map(fresh(m.st)), it = CLIP.it.map(fresh(i => rewrap(CLIP.tw, k, wOf(p))(m.it(i))));
+  snap(p.id); p.strokes = [...p.strokes, ...st]; p.items = [...p.items, ...it];
+  ink(s); items(s); if (it.some(i => i.k === 'img')) bg(s); changed(p.id);
+  select(s, st.map(t => t.id), it.map(i => i.id));
+}
+function clipDo(k, at) {
+  if (k === 'paste') return pasteSel(at);
+  if (!copySel()) return;
+  if (k === 'cut') delSel();
+  toast(k === 'cut' ? 'Tagliato. Per incollare scorri in basso con 3 dita.' : 'Copiato. Per incollare scorri in basso con 3 dita.', null, 2600);
+}
+clipEl.onclick = e => { const k = e.target.closest('button')?.dataset.k; if (!k) return; closeClip(); clipDo(k, clipAt); };
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#clip')) closeClip(); }, true);
 
 /* Barra strumenti */
 function savePens() { pref.set('pens', E.pens); pref.set('nib', E.nib); }
@@ -598,7 +706,7 @@ function drawTools() {
     t === 'era' ? `<button class="chip" data-m="parte" aria-pressed="${E.eraMode === 'parte'}">Precisa</button><button class="chip" data-m="tratto" aria-pressed="${E.eraMode === 'tratto'}">Tratto intero</button><hr>` + ws([[5, 'Piccola'], [10, 'Media'], [20, 'Grande']], E.eraW, 'era') :
     t === 'text' ? sw(INKS, E.penC) + custom() + '<hr>' + [[20, 'Piccolo'], [26, 'Medio'], [38, 'Titolo']].map(([s, n]) => `<button class="chip" data-s="${s}" aria-pressed="${s === E.txtS}">${n}</button>`).join('') :
     t === 'tape' ? '<button class="chip" data-tp="0">Copri tutto</button><button class="chip" data-tp="1">Scopri tutto</button><small>Trascina per coprire, tocca per scoprire</small>' :
-    '<small>Cerchia tratti, testo o un punto del PDF: sposta, ridimensiona o crea una carta</small>';
+    '<small>Cerchia per spostare o creare una carta. 3 dita in basso: copia e incolla</small>';
 }
 $('#toolset').onclick = e => { const b = e.target.closest('[data-t]'); if (b) setTool(b.dataset.t); };
 $('#opts').addEventListener('pointerdown', e => { if (E.edit) e.preventDefault(); });
@@ -625,6 +733,8 @@ addEventListener('keydown', e => {
   if (e.target.closest('input,textarea,[contenteditable],select')) return;
   const k = e.key.toLowerCase();
   if ((e.metaKey || e.ctrlKey) && k === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); return; }
+  const ck = { x: 'cut', c: 'copy', v: 'paste' }[k];
+  if ((e.metaKey || e.ctrlKey) && ck && (ck === 'paste' ? CLIP : hasSel())) { e.preventDefault(); clipDo(ck); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if ((k === 'backspace' || k === 'delete') && E.sel) { e.preventDefault(); delSel(); return; }
   const t = TOOLS.find(t => t[2].toLowerCase() === k); if (t) setTool(t[0]);

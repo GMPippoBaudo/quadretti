@@ -1,7 +1,7 @@
 'use strict';
 /* Schermata principale, ripasso, timer, avvio. */
 
-const VERSION = 3;
+const VERSION = 4;
 /* Navigazione su hash semplice: #n-<id>, #ripasso, #cestino, #q-<id> */
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
 async function route() {
@@ -29,7 +29,7 @@ function side() {
   const due = liveCards().filter(isDue).length, v = S.view, act = n => S.notes.filter(n).length;
   const item = (h, ic, t, n, on) => `<a href="#${h}" ${on ? 'aria-current="page"' : ''}>${ic}<span>${esc(t)}</span>${n ? `<em>${n}</em>` : ''}</a>`;
   $('#nav').innerHTML = item('note', icon('notes'), 'Tutte le note', act(n => !n.trash), v.k === 'all') + item('ripasso', icon('cards'), 'Ripasso', due, v.k === 'review') + item('cestino', icon('trash'), 'Cestino', act(n => n.trash), v.k === 'trash');
-  $('#nbs').innerHTML = S.nbs.map(b => item('q-' + b.id, `<i style="--c:${b.color}"></i>`, b.name, act(n => !n.trash && n.nb === b.id), v.k === 'nb' && v.id === b.id)).join('') || '<p>Crea un quaderno per ogni materia.</p>';
+  $('#nbs').innerHTML = S.nbs.map(b => `<div class="swipe" data-nb="${b.id}"><button class="del" tabindex="-1" aria-hidden="true">Elimina</button>` + item('q-' + b.id, `<i style="--c:${b.color}"></i>`, b.name, act(n => !n.trash && n.nb === b.id), v.k === 'nb' && v.id === b.id).replace('<a ', '<a draggable="false" ') + '</div>').join('') || '<p>Crea un quaderno per ogni materia.</p>';
   const bk = pref.get('backup', 0);
   $('#bkInfo').textContent = bk ? 'Ultimo: ' + dateIt(bk) : 'Mai fatto';
 }
@@ -87,12 +87,64 @@ async function editNb(b) {
       $('.sws', d).onclick = e => { const k = e.target.dataset.c; if (k) { c = k; $$('.sw', d).forEach(s => s.setAttribute('aria-pressed', s.dataset.c === k)); } };
     });
   if (v === 'ok') { b.name = $('#nbName').value.trim() || 'Senza nome'; b.color = c; if (isNew) S.nbs.push(b); await DB.put('notebooks', b); isNew ? go('q-' + b.id) : home(); }
-  if (v === 'del' && await confirmBad('Eliminare il quaderno?', 'Le note restano in "Tutte le note".', 'Elimina')) {
-    for (const n of S.notes) if (n.nb === b.id) { n.nb = null; await DB.put('notes', n); }
-    for (const k of S.cards) if (k.nb === b.id) { k.nb = null; await DB.put('cards', k); }
-    S.nbs = S.nbs.filter(x => x !== b); await DB.del('notebooks', b.id); go('note');
-  }
+  if (v === 'del') await deleteNb(b);
 }
+/* Elimina un quaderno. Se contiene note chiede cosa farne; si può sempre annullare subito dopo. */
+async function deleteNb(b) {
+  const inside = S.notes.filter(n => n.nb === b.id), on = inside.filter(n => !n.trash), cards = S.cards.filter(c => c.nb === b.id), one = on.length === 1;
+  let bin = false;
+  if (on.length) {
+    const v = await dialog(`Eliminare "${b.name}"?`, `<p>Il quaderno contiene ${plural(on.length, 'nota', 'note')}.</p><div class="menu"><button data-v="keep">${icon('notes')}Elimina solo il quaderno e tieni ${one ? 'la nota' : 'le note'}</button><button data-v="bin" class="bad">${icon('trash')}Elimina il quaderno e sposta ${one ? 'la nota' : 'le note'} nel cestino</button></div>`, [{ t: 'Annulla', v: '' }]);
+    if (!v) { closeSwipe(); return; }
+    bin = v === 'bin';
+  }
+  for (const n of inside) { n.nb = null; if (bin && on.includes(n)) n.trash = Date.now(); await DB.put('notes', n); }
+  for (const c of cards) { const k = S.cards.find(x => x.id === c.id); k.nb = null; await DB.put('cards', k); }
+  S.nbs = S.nbs.filter(x => x.id !== b.id); await DB.del('notebooks', b.id);
+  S.view.k === 'nb' && S.view.id === b.id ? go('note') : home();
+  toast(`Quaderno "${b.name}" eliminato.`, ['Annulla', async () => {
+    S.nbs = [...S.nbs, b].sort((x, y) => x.created - y.created); await DB.put('notebooks', b);
+    for (const n of inside) if (S.notes.includes(n)) { n.nb = b.id; if (bin && on.includes(n)) n.trash = 0; await DB.put('notes', n); }
+    for (const c of cards) { const k = S.cards.find(x => x.id === c.id); if (k) { k.nb = b.id; await DB.put('cards', k); } }
+    if (!E.note) home();
+  }]);
+}
+/* Scorri a sinistra su un quaderno: compare Elimina; scorrendo fino in fondo lo elimina subito */
+const DELW = 92;
+let sw = null, swiped = 0;
+const slide = (r, x) => { r.classList.toggle('show', x < 0); $('a', r).style.transform = x ? `translateX(${x}px)` : ''; $('.del', r).style.width = Math.max(DELW, -x) + 'px'; };
+function closeSwipe(but) { $$('#nbs .swipe.open').forEach(r => { if (r !== but) { r.classList.remove('open'); slide(r, 0); } }); }
+$('#nbs').addEventListener('pointerdown', e => {
+  const r = e.target.closest('.swipe'); if (!r || e.target.closest('.del') || e.button) return;
+  closeSwipe(r); sw = { r, id: e.pointerId, x: e.clientX, y: e.clientY, from: r.classList.contains('open') ? -DELW : 0, on: false };
+});
+$('#nbs').addEventListener('pointermove', e => {
+  if (!sw || e.pointerId !== sw.id) return;
+  const dx = e.clientX - sw.x, dy = Math.abs(e.clientY - sw.y);
+  if (!sw.on) {
+    if (dy > 10 && dy > Math.abs(dx)) { sw = null; return; }
+    if (Math.abs(dx) < 8) return;
+    sw.on = true; sw.r.classList.add('drag'); try { sw.r.setPointerCapture(e.pointerId); } catch { }
+  }
+  sw.at = clamp(sw.from + dx, -sw.r.clientWidth, 0); slide(sw.r, sw.at);
+});
+const endSwipe = e => {
+  const g = sw; if (!g || e.pointerId !== g.id) return;
+  sw = null; g.r.classList.remove('drag');
+  if (!g.on) return;
+  swiped = Date.now();
+  const up = e.type === 'pointerup', full = up && g.at < -g.r.clientWidth * .65, open = up && g.at < -DELW / 2;
+  g.r.classList.toggle('open', open); slide(g.r, open ? -DELW : 0);
+  if (full) deleteNb(nbOf(g.r.dataset.nb));
+};
+for (const t of ['pointerup', 'pointercancel']) $('#nbs').addEventListener(t, endSwipe);
+$('#nbs').addEventListener('click', e => {
+  const r = e.target.closest('.swipe'); if (!r) return;
+  if (Date.now() - swiped < 350) { e.preventDefault(); return; }
+  if (e.target.closest('.del')) { deleteNb(nbOf(r.dataset.nb)); return; }
+  if (r.classList.contains('open')) { e.preventDefault(); closeSwipe(); }
+}, true);
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#nbs')) closeSwipe(); });
 $('#addNb').onclick = () => editNb();
 
 async function wipe(n) {

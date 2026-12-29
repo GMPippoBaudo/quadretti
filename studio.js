@@ -90,10 +90,60 @@ function covered(p, hides, box) { // domanda: parte coperta. risposta: la stessa
   const others = p.items.filter(i => i.k !== 'tape' || !hides.some(h => h.id === i.id)), tape = hides.map(h => ({ id: 'q', k: 'tape', open: false, x: h.x, y: h.y, w: h.w, h: h.h }));
   return async () => ({ qi: await crop({ ...p, items: [...others.filter(i => i.k !== 'tape'), ...others.filter(i => i.k === 'tape').map(i => ({ ...i, open: false })), ...tape] }, box, true, hides[0]), ai: await crop({ ...p, items: others.filter(i => i.k !== 'tape') }, box, false) });
 }
-function marks(p) {
-  const out = [], tapes = p.items.filter(i => i.k === 'tape');
-  for (const t of tapes) out.push({ sig: sigOf(p.id + ' t ' + t.id), q: 'Che cosa c\'è sotto la striscia con il punto di domanda?', a: '', t: 'img', page: p.id, y: t.y, img: covered(p, [t], around(p, t, 130)) });
-  const pens = p.strokes.filter(s => s.k !== 'hi').map(bounds), txt = p.items.filter(i => i.k === 'text').map(textRect), gs = [];
+/* Com'è fatta la pagina: righe, disegni, titoli. Non serve leggere le parole, bastano posizione, altezza e stile. */
+const mid = l => [...l].sort((a, b) => a - b)[(l.length - 1) >> 1] || 0;
+const cross = (a, b, a2, b2) => Math.min(a2, b2) - Math.max(a, b);
+const near = (l, r, d) => l.some(q => cross(q.x - d, r.x, q.x2 + d, r.x2) > 0 && cross(q.y - d, r.y, q.y2 + d, r.y2) > 0);
+const pdfRows = new Map();
+async function pdfBoxes(p) { // posizione delle parole nei PDF che contengono testo
+  if (!pdfRows.has(p.id)) pdfRows.set(p.id, (async () => {
+    const pg = await (await pdfDoc(p.bg.a)).getPage(p.bg.n), v = pg.getViewport({ scale: 1 }), k = wOf(p) / v.width;
+    return (await pg.getTextContent()).items.filter(i => i.str.trim()).map(i => { const [x, y] = v.convertToViewportPoint(i.transform[4], i.transform[5]), h = Math.hypot(i.transform[2], i.transform[3]) * k; return { x: x * k, y: y * k - h * .8, x2: (x + i.width) * k, y2: y * k + h * .2, h, c: i.fontName, t: i.str }; });
+  })().catch(() => []));
+  return pdfRows.get(p.id);
+}
+function toRows(l, H, gap, src) {
+  const rows = [], out = [];
+  for (const b of l.map(b => ({ ...b, cy: (b.y + b.y2) / 2 })).sort((a, b) => a.cy - b.cy)) { const r = rows.at(-1); if (r && b.cy - r.m < H) { r.l.push(b); r.m += (b.cy - r.m) / r.l.length; } else rows.push({ m: b.cy, l: [b] }); }
+  for (const r of rows) {
+    let c = null;
+    for (const b of r.l.sort((a, b) => a.x - b.x)) { if (c && b.x - c.x2 < gap) { c.l.push(b); c.x2 = Math.max(c.x2, b.x2); } else out.push(c = { x: b.x, x2: b.x2, l: [b], src }); }
+  }
+  return out.map(c => { const w = {}; c.l.forEach(b => w[b.c] = (w[b.c] || 0) + b.x2 - b.x + 1); return { ...c, y: Math.min(...c.l.map(b => b.y)), y2: Math.max(...c.l.map(b => b.y2)), h: mid(c.l.map(b => b.h ?? b.y2 - b.y)), c: Object.entries(w).sort((a, b) => b[1] - a[1])[0][0], t: c.l[0].t === undefined ? '' : c.l.map(b => b.t).join(' ').replace(/\s+/g, ' ').trim() }; }).filter(c => c.x2 - c.x > 24);
+}
+let mctx;
+async function pageMap(p, hides) {
+  const pens = p.strokes.filter(s => s.k !== 'hi').map(s => ({ ...bounds(s), c: s.c })), H = b => b.y2 - b.y, W = b => b.x2 - b.x;
+  const draw = [...pens.filter(b => H(b) >= 90 && W(b) >= 50), ...p.items.filter(i => i.k === 'img').map(i => ({ x: i.x, y: i.y, x2: i.x + i.w, y2: i.y + i.h }))];
+  const flat = pens.filter(b => H(b) < 18 && W(b) >= 80), inside = b => draw.some(d => (b.x + b.x2) / 2 > d.x && (b.x + b.x2) / 2 < d.x2 && (b.y + b.y2) / 2 > d.y && (b.y + b.y2) / 2 < d.y2);
+  const hand = pens.filter(b => H(b) < 90 && !flat.includes(b) && !inside(b)), hh = mid(hand.filter(b => H(b) > 6).map(H)) || 16;
+  mctx ||= document.createElement('canvas').getContext('2d');
+  const typed = p.items.filter(i => i.k === 'text' && i.text.trim()).flatMap(i => { mctx.font = `${i.s}px ${HAND}`; return wrapText(mctx, i.text, i.w).map((t, k) => ({ x: i.x, y: i.y + k * i.s * 1.25, x2: i.x + mctx.measureText(t.trimEnd()).width, y2: i.y + k * i.s * 1.25 + i.s * 1.1, h: i.s, c: i.c, t: t.trim() })).filter(b => b.t); });
+  const pdf = p.bg ? await pdfBoxes(p) : [], ph = mid(pdf.map(b => b.h));
+  const rows = [...toRows(hand, Math.max(15, hh * .95), Math.max(70, hh * 3), 'hand'), ...toRows(typed, 9, 60, 'text'), ...toRows(pdf, ph * .6, ph * 2.2, 'pdf')].sort((a, b) => a.y - b.y);
+  const cy = r => (r.y + r.y2) / 2, left = Math.min(...rows.map(r => r.x)), right = Math.max(...rows.map(r => r.x2)), wide = right - left;
+  for (const r of rows) { // quanto della riga è evidenziato o coperto
+    const iv = hides.filter(q => cross(q.y, r.y, q.y + q.h, r.y2) > Math.min(q.h, r.y2 - r.y) * .45).map(q => [Math.max(q.x, r.x), Math.min(q.x + q.w, r.x2)]).filter(v => v[1] > v[0]).sort((a, b) => a[0] - b[0]); let at = r.x, n = 0;
+    for (const [a, b] of iv) if (b > at) { n += b - Math.max(a, at); at = b; }
+    r.cov = n / (r.x2 - r.x);
+  }
+  const steps = rows.slice(1).map((r, i) => cy(r) - cy(rows[i])).filter(d => d > 8);
+  const titles = rows.filter((r, i) => {
+    const kin = rows.filter(q => q.src === r.src), h = mid(kin.map(q => q.h)), pitch = Math.max(mid(steps) || 0, r.h * 1.2), col = {}; kin.forEach(q => col[q.c] = (col[q.c] || 0) + q.x2 - q.x);
+    const up = rows.filter(q => cy(q) < cy(r) - r.h * .5 && cross(q.x, r.x, q.x2, r.x2) > -40).at(-1), down = rows.some(q => cy(q) > cy(r) + r.h * .5 && cy(q) - cy(r) < pitch * 4 && cross(q.x, r.x - 40, q.x2, r.x2 + 40) > 0) || draw.some(d => d.y2 > r.y2 + 60 && d.y - r.y2 < 160);
+    const big = r.h >= h * 1.28, under = flat.some(f => f.y > r.y2 - Math.max(14, r.h * .6) && f.y < r.y2 + 26 && cross(f.x, r.x, f.x2, r.x2) > (r.x2 - r.x) * .6 && f.x2 - f.x < (r.x2 - r.x) * 1.7), first = !i;
+    if (!down || (near(draw, r, 110) && !big && !under && !first)) return false;
+    return 2 * big + 2 * under + first + (r.x2 - r.x < wide * .62) + (r.cov > .75) + (!first && !!up && cy(r) - cy(up) > pitch * 1.45) + (r.c !== Object.entries(col).sort((a, b) => b[1] - a[1])[0][0]) - (/[.,;]$/.test(r.t) ? 2 : 0) - 2 * (r.t.split(' ').length > 10) >= 3;
+  });
+  const all = [...pens, ...rows, ...draw];
+  return { rows, draw, titles, end: Math.min(p.h, Math.max(0, ...all.map(b => b.y2))), all };
+}
+const DULL = /^(da ricordare|ricorda|nota|note|appunti|esempi?o?|introduzione|indice|importante|attenzione|definizion[ei]|compiti|sommario|riassunto|bibliografia|pagina \d+|lezione( \d+)?|capitolo \d+)$/;
+
+/* Che domanda fare per ogni parte evidenziata o coperta:
+   una parola dentro una riga si nasconde; un titolo diventa "spiega l'argomento"; una riga intera va con il suo titolo; il resto si salta. */
+async function marks(p) {
+  const out = [], drop = [], gs = [], pens = p.strokes.filter(s => s.k !== 'hi').map(bounds), txt = p.items.filter(i => i.k === 'text').map(textRect);
   for (const s of p.strokes.filter(s => s.k === 'hi')) {
     const b = bounds(s), h = s.w / 2, r = s.hn === 'sott' ? { x: b.x - 2, y: b.y - 30, w: b.x2 - b.x + 4, h: b.y2 - b.y + 31 } : { x: b.x - h, y: b.y - h - 3, w: b.x2 - b.x + h * 2, h: b.y2 - b.y + h * 2 + 6 };
     if (r.w < 24 || r.h > 120) continue;
@@ -102,11 +152,54 @@ function marks(p) {
     for (const q of pens) if (q.y2 - q.y < 90 && over(q) && (q.y + q.y2) / 2 > r.y && (q.y + q.y2) / 2 < r.y + r.h && (q.x + q.x2) / 2 > r.x && (q.x + q.x2) / 2 < r.x + r.w) { const x2 = Math.max(r.x + r.w, q.x2 + 3), y2 = Math.max(r.y + r.h, q.y2 + 3); r.x = Math.min(r.x, q.x - 3); r.y = Math.min(r.y, q.y - 3); r.w = x2 - r.x; r.h = y2 - r.y; } // copre le lettere intere
     const g = gs.find(g => g.some(o => Math.abs(o.y - r.y) < 60 && o.x < r.x + r.w + 12 && r.x < o.x + o.w + 12)); g ? g.push(r) : gs.push([r]);
   }
-  for (const g of gs) {
+  const hiGroup = g => {
     const x = Math.min(...g.map(r => r.x)), y = Math.min(...g.map(r => r.y)), u = { x, y, w: Math.max(...g.map(r => r.x + r.w)) - x, h: Math.max(...g.map(r => r.y + r.h)) - y };
-    out.push({ sig: sigOf(`${p.id} h ${Math.round(u.x / 12)} ${Math.round(u.y / 12)}`), q: 'Completa la parte coperta', a: '', t: 'img', page: p.id, y: u.y, img: covered(p, g, around(p, u, 46)) });
+    return { l: g, u, sig: sigOf(`${p.id} h ${Math.round(u.x / 12)} ${Math.round(u.y / 12)}`) };
+  };
+  const G = [...p.items.filter(i => i.k === 'tape').map(t => ({ tape: 1, l: [t], u: t, sig: sigOf(p.id + ' t ' + t.id) })), ...gs.map(hiGroup)];
+  const L = await pageMap(p, G.flatMap(g => g.l)), topics = new Map(), ask = (t, sig) => { if (!topics.has(t)) topics.set(t, []); if (sig) topics.get(t).push(sig); };
+  const ends = t => Math.min(L.end + 14, ...L.titles.filter(q => q.y > t.y2 - 4).map(q => q.y - 6)), above = y => L.titles.filter(t => t.y2 < y + 14 && ends(t) > y).at(-1);
+  for (const g of G) {
+    const b = { x: g.u.x, y: g.u.y, x2: g.u.x + g.u.w, y2: g.u.y + g.u.h }, on = L.rows.filter(r => g.l.some(q => cross(q.y, r.y, q.y + q.h, r.y2) > Math.min(q.h, r.y2 - r.y) * .45 && cross(q.x, r.x, q.x + q.w, r.x2) > Math.min(24, (r.x2 - r.x) * .3)));
+    const t = on.find(r => L.titles.includes(r)), label = near(L.draw, b, g.tape ? 140 : 60), whole = on.length && on.every(r => r.cov > .8 || (r.x2 - r.x) * (1 - r.cov) < 40);
+    if (t) { // il titolo a parte, le parole evidenziate nelle righe sotto restano domande loro
+      ask(t, g.sig); const rest = g.l.filter(q => !on.some(r => L.titles.includes(r) && cross(q.y, r.y, q.y + q.h, r.y2) > Math.min(q.h, r.y2 - r.y) * .45)); if (rest.length) G.push(hiGroup(rest)); continue;
+    }
+    if (whole && !label) { const up = above(g.u.y); if (up) { ask(up, g.sig); continue; } if (!g.tape) { drop.push(g.sig); continue; } }
+    out.push({ sig: g.sig, q: g.tape ? 'Che cosa c\'è sotto la striscia con il punto di domanda?' : 'Quale parola o frase manca?', a: '', t: 'img', page: p.id, y: g.u.y, img: covered(p, g.l, around(p, g.u, g.tape ? 130 : 46)) });
   }
-  return out;
+  for (const t of L.titles) if (t.src === 'hand' && !out.some(c => c.y > t.y && c.y < ends(t))) ask(t);
+  for (const [t, was] of topics) {
+    const e = ends(t), body = L.all.filter(b => b.y2 > t.y2 + 6 && b.y < e && (b.y + b.y2) / 2 > t.y2), name = t.t.replace(/[\s:.–-]+$/, '');
+    if (!body.length || DULL.test(plain(name)) || (e - t.y2 < 24)) { drop.push(...was); continue; }
+    const x = Math.max(0, Math.min(t.x, ...body.map(b => b.x)) - 22), x2 = Math.min(wOf(p), Math.max(t.x2, ...body.map(b => b.x2)) + 22), y = Math.max(0, t.y - 14);
+    const clean = { ...p, items: p.items.filter(i => i.k !== 'tape') }, head = { x: Math.max(0, t.x - 20), y, w: Math.min(wOf(p), t.x2 + 20) - Math.max(0, t.x - 20), h: t.y2 + 16 - y };
+    out.push({ sig: sigOf(`${p.id} s ${Math.round(t.x / 12)} ${Math.round(t.y / 12)}`), was, q: name ? `Spiega con parole tue: ${name}` : 'Spiega questo argomento con parole tue.', a: '', t: 'topic', page: p.id, y: t.y, img: async () => ({ qi: name ? null : await crop(clean, head, false), ai: await crop(clean, { x, y, w: x2 - x, h: e - y }, false) }) });
+  }
+  out.sort((a, b) => a.y - b.y); out.drop = drop; return out;
+}
+/* Rivede una volta le carte create con le vecchie regole: i titoli coperti diventano argomenti, quelle senza risposta possibile si tolgono */
+async function fixCards() {
+  if (pref.get('fix10', false)) return;
+  const old = S.cards.filter(c => c.auto && c.t === 'img' && c.sig && c.note), undo = [], added = []; let conv = 0, gone = 0;
+  for (const n of S.notes.filter(n => old.some(c => c.note === n.id))) for (const p of await pagesOf(n)) {
+    const mine = old.filter(c => c.page === p.id); if (!mine.length) continue;
+    const ms = await marks(p);
+    for (const m of ms.filter(m => m.was?.some(s => mine.some(c => c.sig === s)))) {
+      const cs = mine.filter(c => m.was.includes(c.sig)), k = { id: uid(), nb: n.nb, note: n.id, page: p.id, q: m.q, a: '', t: 'topic', sig: m.sig, auto: 1, reps: 0, ivl: 0, ease: 2.5, due: Date.now(), ...await m.img() };
+      undo.push(...cs); added.push(k); conv++;
+    }
+    const bad = mine.filter(c => ms.drop.includes(c.sig)); undo.push(...bad); gone += bad.length;
+  }
+  const swap = async (rm, add) => { const ids = new Set(rm.map(c => c.id)); S.cards = [...S.cards.filter(c => !ids.has(c.id)), ...add]; for (const c of add) await DB.put('cards', c); for (const c of rm) await DB.del('cards', c.id); if (!E.note) home(); };
+  if (undo.length) { await swap(undo, added); toast(`Ripasso sistemato: ${[conv && plural(conv, 'titolo ora chiede l\'argomento', 'titoli ora chiedono l\'argomento'), gone && plural(gone, 'carta inutile tolta', 'carte inutili tolte')].filter(Boolean).join(', ')}.`, ['Annulla', () => swap(added, undo)], 12000); }
+  pref.set('fix10', true);
+}
+/* Toglie una carta e, se l'aveva creata l'app, non la ripropone più */
+async function dropCard(c, back) {
+  const n = c.sig && S.notes.find(n => n.id === c.note), { again, ...z } = c; S.cards = S.cards.filter(x => x.id !== c.id); await DB.del('cards', c.id);
+  if (n && !(n.noq || []).includes(c.sig)) { n.noq = [...(n.noq || []), c.sig]; await DB.put('notes', n); }
+  toast('Carta eliminata.', ['Annulla', async () => { S.cards.push(z); await DB.put('cards', z); if (n) { n.noq = n.noq.filter(s => s !== c.sig); await DB.put('notes', n); } if (back) back(z); else if (!E.note) home(); }]);
 }
 
 async function pagesOf(n) {
@@ -119,13 +212,13 @@ async function analyse(n) {
   for (const c of S.cards) if (c.note === n.id || c.nb === n.nb) { if (c.sig) seen.add(c.sig); if (c.q) seen.add(sigOf(c.q)); }
   sen.flat().forEach(s => new Set(words(s).map(stem)).forEach(w => freq.set(w, (freq.get(w) || 0) + 1)));
   let hand = 0;
-  ps.forEach((p, i) => {
+  for (const [i, p] of ps.entries()) {
     const add = c => { if (seen.has(c.sig)) return false; seen.add(c.sig); out.push({ note: n, page: p.id, ...c }); return true; };
     let k = 0;
     for (const s of sen[i]) { if (k >= 12) break; const c = askFrom(s) || cloze(s, freq); if (c && c.a && add({ ...c, sig: sigOf(c.q) })) k++; }
-    marks(p).slice(0, 16).forEach(add);
+    (await marks(p)).slice(0, 16).forEach(add);
     if (p.strokes.filter(s => s.k !== 'hi').length > 12) hand++;
-  });
+  }
   return { out: out.slice(0, 80), hand, pages: ps };
 }
 async function offerCards(n) { // dopo aver chiuso una nota modificata
@@ -144,12 +237,12 @@ async function genCards(notes) {
   const list = R.flatMap(r => r.out).slice(0, 80), hand = R.reduce((a, r) => a + r.hand, 0), one = notes.length === 1 && notes[0];
   let im = 0; for (const c of list) if (c.img && im < 40) { im++; try { Object.assign(c, await c.img()); } catch { } }
   const ok = list.filter(c => c.a || c.ai);
-  const help = one ? `<div class="hint"><p>${hand ? `${hand === 1 ? 'Una pagina è scritta' : hand + ' pagine sono scritte'} a mano. L'app non sa leggere la calligrafia, ma sa usare ciò che evidenzi o copri con una striscia.` : 'Vuoi domande più ragionate?'}</p><button type="button" class="btn" data-v="ai">${icon('magic')}Usa un assistente</button></div>` : '';
+  const help = one ? `<div class="hint"><p>${hand ? `${hand === 1 ? 'Una pagina è scritta' : hand + ' pagine sono scritte'} a mano. L'app non legge la calligrafia: riconosce titoli e parole evidenziate. Per domande vere sul contenuto, fatti aiutare da un assistente.` : 'Vuoi domande più ragionate?'}</p><button type="button" class="btn" data-v="ai">${icon('magic')}Usa un assistente</button></div>` : '';
   if (!ok.length) {
     const v = await dialog('Nessuna domanda nuova', `<p>Per avere domande automatiche: evidenzia le parole importanti, coprile con "Copri", oppure scrivi definizioni con "Testo" (per esempio "L'osmosi è il passaggio di acqua…").</p>${help}`, [{ t: 'Ho capito', v: '', pri: 1 }]);
     if (v === 'ai') askHelper(one); return;
   }
-  const v = await dialog(ok.length === 1 ? '1 domanda trovata' : ok.length + ' domande trovate', `<p>Togli la spunta a quelle che non ti servono: non verranno riproposte.</p><div class="gens">${ok.map((c, i) => `<label class="gen"><input type="checkbox" data-i="${i}" checked><span><b>${esc(c.q)}</b>${c.a ? `<small>${esc(c.a)}</small>` : ''}${c.qi ? `<img src="${c.qi}" alt="Appunto coperto">` : ''}</span></label>`).join('')}</div>${help}`,
+  const v = await dialog(ok.length === 1 ? '1 domanda trovata' : ok.length + ' domande trovate', `<p>Togli la spunta a quelle che non ti servono: non verranno riproposte.</p><div class="gens">${ok.map((c, i) => `<label class="gen"><input type="checkbox" data-i="${i}" checked><span><b>${esc(c.q)}</b>${c.a ? `<small>${esc(c.a)}</small>` : ''}${c.qi ? `<img src="${c.qi}" alt="Ritaglio degli appunti">` : ''}</span></label>`).join('')}</div>${help}`,
     [{ t: 'Aggiungi al ripasso', v: 'ok', pri: 1 }], d => d.classList.add('wide'));
   if (v === 'ai') return askHelper(one);
   if (v !== 'ok') return;
@@ -304,7 +397,7 @@ function ready() { // sceglie come fare la domanda: prima riconoscere, poi ricor
 }
 function studyUi() {
   const c = ST.q[0], el = $('#study');
-  if (!c) { el.innerHTML = `<div class="done"><h1>Ripasso finito</h1><p>${plural(ST.n, 'risposta', 'risposte')} su ${plural(ST.tot, 'carta', 'carte')}, ${ST.good} al primo colpo. Le prossime ti aspettano quando stai per dimenticarle.</p><button class="btn pri" data-s="x">Torna al ripasso</button></div>`; $('.btn', el).focus(); return; }
+  if (!c) { el.innerHTML = `<div class="done"><h1>Ripasso finito</h1><p>${ST.n ? `${plural(ST.n, 'risposta', 'risposte')} su ${plural(ST.tot, 'carta', 'carte')}, ${ST.good} al primo colpo. Le prossime ti aspettano quando stai per dimenticarle.` : 'Non ci sono altre carte da ripassare adesso.'}</p><button class="btn pri" data-s="x">Torna al ripasso</button></div>`; $('.btn', el).focus(); return; }
   const side = (t, i) => (t ? `<p>${esc(t)}</p>` : '') + (i ? `<img src="${i}" alt="Ritaglio dagli appunti">` : ''), fmt = g => { const d = nextIvl(c, g); return d ? plural(d, 'giorno', 'giorni') : 'tra poco'; };
   const r = ST.res, sug = ST.kind === 'flip' ? -1 : r ? r.g : ST.pick === c.a ? 2 : 0;
   let body;
@@ -312,7 +405,7 @@ function studyUi() {
   else if (ST.kind === 'write') body = `<div>${side(c.q, c.qi)}</div>` + (!ST.open ? `<div class="wr"><textarea id="wrT" rows="3" aria-label="La tua risposta" placeholder="Scrivi la risposta con parole tue"></textarea><small>Con la Apple Pencil puoi scrivere a mano direttamente nel riquadro.</small></div>` :
     `<div class="ver v${r.g}"><h2>${ST.txt.trim() ? ['Non ancora', 'Ci sei quasi', 'Giusto'][r.g] : 'Ecco la risposta'}</h2>${ST.txt.trim() ? `<p class="mine">${esc(ST.txt)}</p>` : ''}${r.hit.length && ST.txt.trim() ? `<div class="ks"><span>Hai detto</span>${r.hit.map(k => `<i>${esc(k)}</i>`).join('')}</div>` : ''}${r.miss.length && ST.txt.trim() ? `<div class="ks miss"><span>${r.g === 2 ? 'Potevi aggiungere' : 'Manca'}</span>${r.miss.map(k => `<i>${esc(k)}</i>`).join('')}</div>` : ''}${r.flip ? '<small>Controlla la negazione: la tua frase sembra dire il contrario.</small>' : ''}</div><div class="ans">${side(c.a, c.ai)}</div>`);
   else body = `<div>${ST.open && c.qi && c.ai ? (c.q ? `<p>${esc(c.q)}</p>` : '') : side(c.q, c.qi)}</div>${ST.open ? `<div class="ans">${side(c.a, c.ai)}</div>` : ''}`;
-  el.innerHTML = `<header><button class="ic" data-s="x" aria-label="Esci dal ripasso">${icon('x')}</button><div class="bar"><i style="width:${(1 - ST.q.length / Math.max(ST.tot, ST.q.length)) * 100}%"></i></div><span>${ST.q.length}</span></header>
+  el.innerHTML = `<header><button class="ic" data-s="x" aria-label="Esci dal ripasso">${icon('x')}</button><div class="bar"><i style="width:${(1 - ST.q.length / Math.max(ST.tot, ST.q.length)) * 100}%"></i></div><span>${ST.q.length}</span><button class="drop" data-s="drop">Togli carta</button></header>
     <div class="flash k-${ST.kind}">${body}</div>
     <footer>${ST.open ? ['Di nuovo', 'Difficile', 'Bene', 'Facile'].map((t, g) => `<button data-g="${g}" class="${g === sug ? 'pri' : ''}">${t}<small>${fmt(g)}</small></button>`).join('') : ST.kind === 'flip' ? '<button class="btn pri" data-s="show">Mostra risposta</button>' : ST.kind === 'mc' ? '<button data-s="show">Non lo so</button>' : '<button data-s="show">Non lo so</button><button class="pri" data-s="chk">Controlla</button>'}</footer>`;
 }
@@ -327,6 +420,7 @@ $('#study').onclick = e => {
   if (!b) { if (!ST.open && ST.kind === 'flip' && e.target.closest('.flash')) reveal(); return; }
   if (b.dataset.g) return answer(+b.dataset.g);
   if (b.dataset.o) { ST.pick = ST.opts[+b.dataset.o]; return reveal(); }
+  if (b.dataset.s === 'drop') { const c = ST.q.shift(); ST.q = ST.q.filter(x => x.id !== c.id); ST.tot--; ready(); return dropCard(c, z => { if ($('#study').hidden) return home(); ST.q.push(z); ST.tot++; if (ST.q.length === 1) ready(); else $('#study header span').textContent = ST.q.length; }); }
   if (b.dataset.s === 'x') endStudy(); else if (b.dataset.s === 'chk') { const t = $('#wrT').value; t.trim() ? reveal(t) : $('#wrT').focus(); } else reveal();
 };
 addEventListener('keydown', e => {

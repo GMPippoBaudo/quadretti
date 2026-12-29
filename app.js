@@ -1,7 +1,7 @@
 'use strict';
 /* Schermata principale, ripasso, timer, avvio. */
 
-const VERSION = 9;
+const VERSION = 10;
 /* Navigazione su hash semplice: #n-<id>, #ripasso, #cestino, #q-<id> */
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
 async function route() {
@@ -186,7 +186,7 @@ async function editCard(c, isNew) {
     <label class="fld">Quaderno<select id="cn"><option value="">Nessuno</option>${S.nbs.map(b => `<option value="${b.id}" ${b.id === c.nb ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
     ${src && !isNew ? `<button type="button" class="btn" data-v="src">Apri la nota di origine</button>` : ''}`, [...(isNew ? [] : [{ t: 'Elimina', v: 'del', bad: 1 }]), { t: 'Salva', v: 'ok', pri: 1 }], () => $('#cq').focus());
   if (v === 'src') { route.pid = c.page; go('n-' + c.note); }
-  if (v === 'del') { S.cards = S.cards.filter(x => x.id !== c.id); await DB.del('cards', c.id); toast('Carta eliminata.', ['Annulla', async () => { S.cards.push(c); await DB.put('cards', c); if (!E.note) home(); }]); }
+  if (v === 'del') await dropCard(c);
   if (v === 'ok') {
     const q = $('#cq').value.trim(), a = $('#ca').value.trim();
     if (!q && !c.qi || !a && !c.ai) { toast('Servono una domanda e una risposta.'); return editCard({ ...c, q, a }, isNew); }
@@ -271,7 +271,7 @@ async function loadAll() {
   const ok = await DB.open();
   await loadAll();
   if (!S.notes.length && !S.nbs.length && (!ok || !pref.get('seeded', false))) { await seed(); pref.set('seeded', true); await loadAll(); }
-  tick(); await route();
+  tick(); await route(); setTimeout(() => fixCards().catch(() => { }), 600);
   if (!ok) toast('Archivio del browser non disponibile: in questa finestra le note non vengono salvate.');
   navigator.storage?.persist?.().catch(() => { });
   if ('serviceWorker' in navigator && !window.claude && location.protocol.startsWith('http')) {

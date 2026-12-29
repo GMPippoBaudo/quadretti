@@ -254,6 +254,8 @@ scroller.addEventListener('touchmove', e => {
 }, { passive: false });
 for (const t of ['touchend', 'touchcancel']) scroller.addEventListener(t, e => {
   if (e.touches.length < 2) pinch = null;
+  // campo di testo appena aperto: si tiene attivo, così compare la tastiera
+  if (t === 'touchend' && E.edit && performance.now() - E.edit.t < 400 && !e.target.closest('.editing')) { if (e.cancelable) e.preventDefault(); E.edit.d.focus(); }
   if (t === 'touchcancel') { G = null; return; }
   if (e.touches.length || !G) return;
   const g = G, now = Date.now(); G = null;
@@ -340,7 +342,7 @@ function endAct(e) {
   const a = E.act;
   if (!a || e.pointerId !== a.id) return;
   E.act = null; clearTimeout(a.hold); if (a.ptr === 'pen') penUp = Date.now();
-  const p = a.s.p, short = !a.moved && Date.now() - a.t < 450;
+  const p = a.s.p, dt = Date.now() - a.t, short = E.tool === 'text' ? dt < 1200 && Math.hypot(e.clientX - a.cx, e.clientY - a.cy) < 16 : !a.moved && dt < 450;
   if (a.tool === 'tap' && !a.moved) clearSel();
   if (a.tool !== 'era' && short && tap(a)) { liveOff(); return; }
   if (a.st) {
@@ -411,7 +413,7 @@ function tap(a) {
   const tp = last(i => i.k === 'tape' && inBox(i, x, y));
   if (tp) { p.items = p.items.map(i => i === tp ? { ...i, open: !i.open } : i); items(s); changed(p.id); return true; }
   if (REC.cur) { const st = p.strokes.find(t => inRec(REC.cur, t.t) && hitStroke(t, x, y, 9)); if (st) { seekTo(st.t); return true; } }
-  if (a.tool === 'text') {
+  if (a.tool === 'text' || (a.tool === 'tap' && E.tool === 'text')) { // il testo si inserisce anche col dito quando si scrive con la penna
     const t = last(i => i.k === 'text' && inBox(textBox(s, i), x, y));
     if (t) editText(s, t.id); else if (!a.closed) newText(s, x, y);
     return true;
@@ -436,7 +438,7 @@ function newText(s, x, y) {
 function editText(s, id, fresh) {
   const d = $(`.txt [data-id="${id}"]`, s.el);
   if (!d) return;
-  E.edit = { s, id, d, was: d.textContent, fresh };
+  E.edit = { s, id, d, was: d.textContent, fresh, t: performance.now() };
   s.el.classList.add('hasedit'); d.classList.add('editing');
   try { d.contentEditable = 'plaintext-only'; } catch { d.contentEditable = 'true'; }
   if (d.contentEditable !== 'plaintext-only') d.contentEditable = 'true';
@@ -452,7 +454,8 @@ function commitText() {
   const p = t.s.p, text = t.d.innerText.replace(/\u00a0/g, ' ').replace(/\n+$/, '');
   t.s.el.classList.remove('hasedit'); t.d.blur();
   if (!text.trim()) { if (!t.fresh) snap(p.id); else { E.undo.pop(); undoUi(); } p.items = p.items.filter(i => i.id !== t.id); }
-  else if (text !== t.was) { if (!t.fresh) snap(p.id); p.items = p.items.map(i => i.id === t.id ? { ...i, text } : i); }
+  else pref.set('textTip', true);
+  if (text.trim() && text !== t.was) { if (!t.fresh) snap(p.id); p.items = p.items.map(i => i.id === t.id ? { ...i, text } : i); }
   items(t.s); changed(p.id); drawTools();
 }
 function styleText(o) {
@@ -694,7 +697,7 @@ $('#penPanel').onclick = e => {
   const y = $('#penPanel').scrollTop; savePens(); penUi(); drawTools(); $('#penPanel').scrollTop = y;
 };
 function togglePen(on = $('#penPanel').hidden) { $('#penPanel').hidden = !on; if (on) penUi(); drawTools(); }
-function setTool(t) { if (t === 'pen' && E.tool === 'pen') return togglePen(); $('#penPanel').hidden = true; commitText(); clearSel(); E.tool = t; drawTools(); }
+function setTool(t) { if (t === 'pen' && E.tool === 'pen') return togglePen(); $('#penPanel').hidden = true; commitText(); clearSel(); E.tool = t; drawTools(); if (t === 'text' && !pref.get('textTip', false)) toast('Tocca la pagina nel punto in cui vuoi scrivere.', null, 4000); }
 function drawTools() {
   $('#toolset').innerHTML = TOOLS.map(([k, n, key]) => `<button data-t="${k}" aria-pressed="${E.tool === k}" title="${n} (${key})">${icon(k)}<span>${n}</span></button>`).join('');
   const ds = E.dk ? { col: 'nero' } : {}, sw = (list, cur) => list.map(c => `<button class="sw" data-c="${c}" style="--c:${list === INKS ? inkOn(c, ds) : c}" aria-label="Colore ${c}" aria-pressed="${c === cur}"></button>`).join('');
@@ -704,7 +707,7 @@ function drawTools() {
     t === 'pen' ? `<button class="chip nib" data-pp aria-expanded="${!$('#penPanel').hidden}">${NIBS[E.nib].t}${icon('tune')}</button>` + sw(INKS, E.penC) + custom() + '<hr>' + ws(NIBS[E.nib].w > 5 ? [[4, 'Tratto sottile'], [7, 'Tratto medio'], [12, 'Tratto grosso']] : [[1.6, 'Tratto sottile'], [2.4, 'Tratto medio'], [4, 'Tratto grosso']], pen().w) :
     t === 'hi' ? sw(HIS, E.hiC) + '<hr>' + ws([[12, 'Sottile'], [20, 'Medio'], [32, 'Largo']], E.hiW, 'hi') :
     t === 'era' ? `<button class="chip" data-m="parte" aria-pressed="${E.eraMode === 'parte'}">Precisa</button><button class="chip" data-m="tratto" aria-pressed="${E.eraMode === 'tratto'}">Tratto intero</button><hr>` + ws([[5, 'Piccola'], [10, 'Media'], [20, 'Grande']], E.eraW, 'era') :
-    t === 'text' ? sw(INKS, E.penC) + custom() + '<hr>' + [[20, 'Piccolo'], [26, 'Medio'], [38, 'Titolo']].map(([s, n]) => `<button class="chip" data-s="${s}" aria-pressed="${s === E.txtS}">${n}</button>`).join('') :
+    t === 'text' ? sw(INKS, E.penC) + custom() + '<hr>' + [[20, 'Piccolo'], [26, 'Medio'], [38, 'Titolo']].map(([s, n]) => `<button class="chip" data-s="${s}" aria-pressed="${s === E.txtS}">${n}</button>`).join('') + `<small>${E.edit ? 'Tocca fuori per finire' : 'Tocca la pagina per scrivere'}</small>` :
     t === 'tape' ? '<button class="chip" data-tp="0">Copri tutto</button><button class="chip" data-tp="1">Scopri tutto</button><small>Trascina per coprire, tocca per scoprire</small>' :
     '<small>Cerchia per spostare o creare una carta. 3 dita in basso: copia e incolla</small>';
 }

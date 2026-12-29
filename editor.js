@@ -4,7 +4,7 @@
 const INKS = ['#1b1f2e', '#2340c4', '#d7263d', '#0b8457', '#7b2cbf', '#f08a00'];
 const HIS = ['#ffd800', '#7be05a', '#ff8ac2', '#6fc9ff', '#ffab4a'];
 const TOOLS = [['pen', 'Penna', 'P'], ['hi', 'Evidenzia', 'H'], ['era', 'Gomma', 'E'], ['lasso', 'Lazo', 'L'], ['text', 'Testo', 'T'], ['tape', 'Copri', 'C']];
-const loadPens = () => { const s = pref.get('pens', {}); return Object.fromEntries(Object.entries(NIBS).map(([k, n]) => [k, { w: n.w, press: n.press, assist: n.assist, align: n.align, touch: 2, ...s[k] }])); };
+const loadPens = () => { const s = pref.get('pens', {}); return Object.fromEntries(Object.entries(NIBS).map(([k, n]) => [k, { w: n.w, press: n.press, stab: n.stab, assist: n.assist, align: n.align, touch: 2, ...s[k] }])); };
 const pen = () => E.pens[E.nib];
 const E = {
   note: null, pages: new Map(), sh: new Map(), z: 1, tool: 'pen',
@@ -269,7 +269,11 @@ pagesEl.addEventListener('pointerdown', e => {
   if (tool === 'pen' || tool === 'hi') {
     const o = pen(); clearTimeout(E.alT);
     a.st = tool === 'hi' ? { id: uid(), k: 'hi', c: E.hiC, w: E.hiW, p: [x, y, .5], t: Date.now() } : { id: uid(), k: 'pen', n: E.nib, f: o.press / 100, c: E.penC, w: o.w, p: [x, y, 1], t: Date.now() };
-    a.as = tool === 'hi' ? .5 : o.assist / 100; a.g2 = TOUCH[o.touch][1]; a.fx = x; a.fy = y; a.ln = 0;
+    a.as = tool === 'hi' ? .5 : o.assist / 100; a.g2 = TOUCH[o.touch][1];
+    const sb = tool === 'hi' ? .3 : o.stab / 100;
+    a.stab = makeStab(sb, E.z); a.press = v => v.pointerType === 'pen' ? clamp(Math.pow(v.pressure || .1, a.g2), 0, 1) : .5;
+    a.stab.push(x, y, a.press(e), e.timeStamp); a.last = performance.now();
+    if (sb) { const follow = () => { if (E.act !== a || a.shape) return; if (performance.now() - a.last > 30) livePoint(a, ...a.stab.chase(), a.stab.raw.at(-1)[2]); requestAnimationFrame(follow); }; requestAnimationFrame(follow); }
     liveOn(s, tool === 'hi'); penSetup(a.g, a.st);
   } else if (tool === 'era') { a.before = state(s.p.id); erase(x, y); }
   else if (tool === 'lasso') { a.poly = [[x, y]]; liveOn(s); a.g.strokeStyle = '#2340c4'; a.g.lineWidth = 1.6 / E.z; a.g.setLineDash([7 / E.z, 6 / E.z]); }
@@ -291,23 +295,12 @@ pagesEl.addEventListener('pointermove', e => {
   const evs = e.getCoalescedEvents?.() || [];
   for (const v of evs.length ? evs : [e]) moveAct(a, v);
 });
+const livePoint = (a, x, y, pr) => { if (addPoint(a.st, x, y, pr, .7 / E.z)) seg(a.g, a.st, a.st.p.length / 3 - 1); };
 function moveAct(a, e) {
   const [x, y] = pos(e, a.r);
   if (a.st && !a.shape) {
-    const p = a.st.p, n = p.length;
-    // stabilizzatore: il segno segue la punta con un piccolo ritardo, più assistenza = più calma
-    const k = 1 - .6 * a.as; a.fx += (x - a.fx) * k; a.fy += (y - a.fy) * k;
-    const dx = a.fx - p[n - 3], dy = a.fy - p[n - 2], l = Math.hypot(dx, dy);
-    if (l < .7 / E.z) return;
-    a.ln += l;
-    let f = .5;
-    if (a.st.n) {
-      f = nibFactor(a.st, e.pointerType === 'pen' ? clamp(Math.pow(e.pressure || .1, a.g2), 0, 1) : .5, dx, dy);
-      if (a.st.n === 'brush') f *= Math.min(1, .25 + a.ln / (a.st.w * 1.6));
-      if (n === 3) p[2] = f; else f = p[n - 1] * .6 + f * .4;
-    }
-    p.push(r2(a.fx), r2(a.fy), r2(f));
-    seg(a.g, a.st, p.length / 3 - 1);
+    const pr = a.press(e); a.last = performance.now();
+    livePoint(a, ...a.stab.push(x, y, pr, e.timeStamp), pr);
     if (!a.hold || Math.hypot(x - a.hx, y - a.hy) > 3 / E.z) { a.hx = x; a.hy = y; clearTimeout(a.hold); a.hold = setTimeout(() => holdShape(a), 550); }
   } else if (a.tool === 'era') erase(x, y);
   else if (a.poly) {
@@ -323,7 +316,7 @@ function moveAct(a, e) {
 const rect = (a, b, c, d) => ({ x: Math.min(a, c), y: Math.min(b, d), w: Math.abs(c - a), h: Math.abs(d - b) });
 function holdShape(a) {
   if (E.act !== a) return;
-  const st = snapShape(a.st);
+  const st = snapShape(stabStroke(a.st, a.stab, .5 / E.z));
   if (!st) return;
   if (st.n) for (let i = 0; i < st.p.length; i += 3) { const j = i ? i : 3; st.p[i + 2] = nibFactor(st, .5, st.p[j] - st.p[j - 3], st.p[j + 1] - st.p[j - 2]); }
   st.sh = 1; a.st = st; a.shape = true; const g = liveOn(a.s, st.k === 'hi'); penSetup(g, st);
@@ -337,8 +330,9 @@ function endAct(e) {
   if (a.tool !== 'era' && short && tap(a)) { liveOff(); return; }
   if (a.st) {
     if (!a.shape) {
-      const q = a.st.p, n = q.length, [x, y] = pos(e, a.r);
-      if (n > 3 && Math.hypot(x - q[n - 3], y - q[n - 2]) > .4) q.push(x, y, q[n - 1]);
+      const [x, y] = pos(e, a.r), o = a.stab.raw.at(-1);
+      if (Math.hypot(x - o[0], y - o[1]) > .3) a.stab.push(x, y, o[2], e.timeStamp);
+      a.st = stabStroke(a.st, a.stab, .5 / E.z);
       a.st = a.st.n ? finishStroke(a.st, a.as) : smoothStroke(a.st, a.as);
     }
     snap(p.id); p.strokes = [...p.strokes, a.st];
@@ -558,7 +552,8 @@ function penUi() {
   el.innerHTML = `<header><h2>Penna</h2><button class="ic" data-x aria-label="Chiudi">${icon('x')}</button></header>
     <div class="nibs">${Object.entries(NIBS).map(([k, v]) => `<button data-n="${k}" aria-pressed="${k === E.nib}"><canvas></canvas><span>${v.t}</span></button>`).join('')}</div>
     <p>${n.d}. Lascia aperto e prova sulla pagina.</p>
-    ${sl('assist', 'Abbellimento del tratto', 'Toglie il tremolio e ammorbidisce le curve', 0, 100)}
+    ${sl('stab', 'Stabilizzazione', 'Tiene ferma la linea mentre scrivi. Fino al 60% per le lettere, di più per linee lunghe e disegni')}
+    ${sl('assist', 'Abbellimento del tratto', 'A fine tratto pulisce la linea e ammorbidisce le curve')}
     ${sl('align', 'Parole dritte', 'Dopo una pausa raddrizza le parole e le avvicina alla riga', 0, 100)}
     ${sl('press', 'Effetto della pressione', 'Quanto cambia lo spessore quando premi', 0, 100)}
     <div class="sl"><span>Tocco</span><div class="seg">${Object.entries(TOUCH).map(([k, v]) => `<button data-h="${k}" aria-pressed="${+k === o.touch}">${v[0]}</button>`).join('')}</div><small>Leggero: basta premere poco. Deciso: serve più forza</small></div>
@@ -569,7 +564,7 @@ function penUi() {
 $('#penPanel').oninput = e => {
   const k = e.target.dataset.k; if (!k) return;
   pen()[k] = +e.target.value; $('output', e.target.closest('label')).textContent = k === 'w' ? String(+e.target.value).replace('.', ',') : e.target.value + '%';
-  if (k !== 'assist' && k !== 'align') nibSample($(`[data-n=${E.nib}] canvas`), E.nib);
+  if (k === 'w' || k === 'press') nibSample($(`[data-n=${E.nib}] canvas`), E.nib);
   savePens(); if (k === 'w') drawTools();
 };
 $('#penPanel').onclick = e => {
@@ -577,7 +572,7 @@ $('#penPanel').onclick = e => {
   if ('x' in b.dataset) return togglePen(false);
   if (b.dataset.n) E.nib = b.dataset.n;
   if (b.dataset.h) pen().touch = +b.dataset.h;
-  if ('r' in b.dataset) { const { w, press, assist, align } = NIBS[E.nib]; E.pens[E.nib] = { w, press, assist, align, touch: 2 }; }
+  if ('r' in b.dataset) { const { w, press, stab, assist, align } = NIBS[E.nib]; E.pens[E.nib] = { w, press, stab, assist, align, touch: 2 }; }
   const y = $('#penPanel').scrollTop; savePens(); penUi(); drawTools(); $('#penPanel').scrollTop = y;
 };
 function togglePen(on = $('#penPanel').hidden) { $('#penPanel').hidden = !on; if (on) penUi(); drawTools(); }

@@ -1,7 +1,7 @@
 'use strict';
 /* Schermata principale, ripasso, timer, avvio. */
 
-const VERSION = 2;
+const VERSION = 3;
 /* Navigazione su hash semplice: #n-<id>, #ripasso, #cestino, #q-<id> */
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
 async function route() {

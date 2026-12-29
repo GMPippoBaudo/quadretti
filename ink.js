@@ -8,11 +8,11 @@ const PAPERS = { quad: 'Quadretti', righe: 'Righe', punti: 'Punti', cornell: 'Co
 /* Penne. Nei tratti con s.n il terzo valore di p è già il moltiplicatore di spessore:
    pressione, angolo del pennino e punte sfumate sono calcolati quando si scrive. */
 const NIBS = {
-  biro: { t: 'Biro', d: 'Tratto regolare, per tutti i giorni', w: 2.4, press: 30, assist: 50, align: 50 },
-  stilo: { t: 'Stilografica', d: 'Spessore che cambia con la direzione', w: 2.6, press: 70, assist: 50, align: 50 },
-  fine: { t: 'Punta fine', d: 'Spessore costante, per schemi e formule', w: 1.8, press: 0, assist: 50, align: 50 },
-  brush: { t: 'Pennello', d: 'Molto sensibile, per titoli e lettering', w: 7, press: 100, assist: 60, align: 0 },
-  matita: { t: 'Matita', d: 'Grana della grafite, per disegnare', w: 3, press: 80, assist: 20, align: 0 }
+  biro: { t: 'Biro', d: 'Tratto regolare, per tutti i giorni', w: 2.4, press: 30, stab: 20, assist: 50, align: 50 },
+  stilo: { t: 'Stilografica', d: 'Spessore che cambia con la direzione', w: 2.6, press: 70, stab: 20, assist: 50, align: 50 },
+  fine: { t: 'Punta fine', d: 'Spessore costante, per schemi e formule', w: 1.8, press: 0, stab: 20, assist: 50, align: 50 },
+  brush: { t: 'Pennello', d: 'Molto sensibile, per titoli e lettering', w: 7, press: 100, stab: 40, assist: 60, align: 0 },
+  matita: { t: 'Matita', d: 'Grana della grafite, per disegnare', w: 3, press: 80, stab: 10, assist: 20, align: 0 }
 };
 const TOUCH = { 1: ['Leggero', .5], 2: ['Normale', .75], 3: ['Deciso', 1.2] };
 function nibFactor(st, pr, dx, dy) {
@@ -232,6 +232,59 @@ function splitStroke(st, x, y, r) {
   for (let i = 0; i < d.length; i += 3) if (Math.hypot(d[i] - x, d[i + 1] - y) <= r + st.w / 2) flush(); else cur.push(d[i], d[i + 1], d[i + 2]);
   flush();
   return out;
+}
+
+/* Stabilizzazione, da 0 a 1. Un passa-basso toglie il tremolio della mano; la correzione svanisce quando
+   lo scarto è grande, perché allora il movimento è voluto. Così le lettere piccole non si appiattiscono.
+   Dal vivo la linea resta entro pochi millimetri dalla punta; al rilascio il tratto si ricalcola senza ritardo. */
+const lp = (fc, dt) => 1 - Math.exp(-6.2832 * fc * dt);
+function makeStab(s, z) {
+  const R = (.6 + 5 * s + 130 * Math.max(0, s - .65) ** 2) / clamp(z, .6, 3), raw = [], S = {};
+  const step = (x, y, dt, fc) => { const k = lp(fc, dt); S.a += (x - S.a) * k; S.b += (y - S.b) * k; S.c += (S.a - S.c) * k; S.d += (S.b - S.d) * k; const dx = S.c - x, dy = S.d - y, d = Math.hypot(dx, dy), L = R * 1.5, q = d ? L * Math.tanh(d / L) / d : 0; return [x + dx * q, y + dy * q]; };
+  return {
+    raw,
+    push(x, y, pr, t) {
+      const o = raw.at(-1);
+      if (!o) { raw.push([x, y, pr, t, 9, 0]); S.a = S.c = x; S.b = S.d = y; S.vx = S.vy = 0; return [x, y]; }
+      const dt = clamp((t - o[3]) / 1000, .001, .04), k = lp(1.5, dt);
+      S.vx += ((x - o[0]) / dt - S.vx) * k; S.vy += ((y - o[1]) / dt - S.vy) * k;
+      const fc = 1.2 + 24 * (1 - s) ** 4 + Math.hypot(S.vx, S.vy) * z * .006 * (1 - s);
+      raw.push([x, y, pr, t, fc, dt]);
+      return s ? step(x, y, dt, fc) : [x, y];
+    },
+    chase() { const o = raw.at(-1); return step(o[0], o[1], .016, o[4]); }, // penna ferma: la linea la raggiunge
+    path() {
+      const n = raw.length;
+      if (!s || n < 4) return raw.map(r => [r[0], r[1], r[2]]);
+      const f = raw.map(r => [r[0], r[1]]), at = [0];
+      for (let i = 1; i < n; i++) { const k = lp(raw[i][4], raw[i][5]); for (const c of [0, 1]) f[i][c] = f[i - 1][c] + (f[i][c] - f[i - 1][c]) * k; at[i] = at[i - 1] + Math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1]); }
+      for (let i = n - 2; i >= 0; i--) { const k = lp(raw[i + 1][4], raw[i + 1][5]); for (const c of [0, 1]) f[i][c] = f[i + 1][c] + (f[i][c] - f[i + 1][c]) * k; }
+      const o = raw.map((r, i) => { const dx = f[i][0] - r[0], dy = f[i][1] - r[1], q = 1 / (1 + (Math.hypot(dx, dy) / R) ** 3); return [r[0] + dx * q, r[1] + dy * q, r[2]]; });
+      // inizio e fine tornano dove la penna ha toccato, spostando dolcemente la linea vicina
+      const L = Math.min(2 * R + 4, at[n - 1] / 2) || 1, m = n - 1, A = [raw[0][0] - o[0][0], raw[0][1] - o[0][1]], B = [raw[m][0] - o[m][0], raw[m][1] - o[m][1]], ease = v => { v = clamp(1 - v / L, 0, 1); return v * v * (3 - 2 * v); };
+      return o.map((q, i) => { const a = ease(at[i]), b = ease(at[m] - at[i]); return [q[0] + A[0] * a + B[0] * b, q[1] + A[1] * a + B[1] * b, q[2]]; });
+    }
+  };
+}
+/* Aggiunge un punto al tratto con lo spessore della penna. Restituisce false se è troppo vicino. */
+function addPoint(st, x, y, pr, min) {
+  const p = st.p, n = p.length, dx = x - p[n - 3], dy = y - p[n - 2], l = Math.hypot(dx, dy);
+  if (l < min) return false;
+  st.ln = (st.ln || 0) + l;
+  let f = .5;
+  if (st.n) {
+    f = nibFactor(st, pr, dx, dy);
+    if (st.n === 'brush') f *= Math.min(1, .25 + st.ln / (st.w * 1.6));
+    if (n === 3) p[2] = f; else f = p[n - 1] * .6 + f * .4;
+  }
+  p.push(r2(x), r2(y), r2(f));
+  return true;
+}
+function stabStroke(st, stab, min) {
+  const pts = stab.path(), o = { ...st, ln: 0, p: [pts[0][0], pts[0][1], st.n ? 1 : .5] };
+  for (const q of pts.slice(1)) addPoint(o, ...q, min);
+  delete o.ln;
+  return o;
 }
 
 /* Abbellimento del tratto: toglie il tremolio senza rimpicciolire le curve (filtro di Taubin)

@@ -1,7 +1,7 @@
 'use strict';
 /* Schermata principale, ripasso, timer, avvio. */
 
-const VERSION = 4;
+const VERSION = 5;
 /* Navigazione su hash semplice: #n-<id>, #ripasso, #cestino, #q-<id> */
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
 async function route() {
@@ -91,6 +91,7 @@ async function editNb(b) {
 }
 /* Elimina un quaderno. Se contiene note chiede cosa farne; si può sempre annullare subito dopo. */
 async function deleteNb(b) {
+  if (!b) return;
   const inside = S.notes.filter(n => n.nb === b.id), on = inside.filter(n => !n.trash), cards = S.cards.filter(c => c.nb === b.id), one = on.length === 1;
   let bin = false;
   if (on.length) {
@@ -109,7 +110,7 @@ async function deleteNb(b) {
     if (!E.note) home();
   }]);
 }
-/* Scorri a sinistra su un quaderno: compare Elimina; scorrendo fino in fondo lo elimina subito */
+/* Scorri a sinistra su un quaderno: compare Elimina. Si elimina solo toccando il pulsante, mai con il gesto. */
 const DELW = 92;
 let sw = null, swiped = 0;
 const slide = (r, x) => { r.classList.toggle('show', x < 0); $('a', r).style.transform = x ? `translateX(${x}px)` : ''; $('.del', r).style.width = Math.max(DELW, -x) + 'px'; };
@@ -126,22 +127,30 @@ $('#nbs').addEventListener('pointermove', e => {
     if (Math.abs(dx) < 8) return;
     sw.on = true; sw.r.classList.add('drag'); try { sw.r.setPointerCapture(e.pointerId); } catch { }
   }
-  sw.at = clamp(sw.from + dx, -sw.r.clientWidth, 0); slide(sw.r, sw.at);
+  const x = Math.min(0, sw.from + dx);
+  sw.at = x < -DELW ? -DELW - Math.min(16, (-DELW - x) * .15) : x; slide(sw.r, sw.at); // oltre il pulsante fa resistenza
+});
+/* Dopo uno scorrimento veloce il browser può non inviare il click: il pulsante ascolta anche il rilascio del dito */
+let delP = null, delT = 0;
+$('#nbs').addEventListener('pointerdown', e => { const b = e.target.closest('.del'); delP = b && !e.button ? { id: e.pointerId, x: e.clientX, y: e.clientY, nb: b.parentNode.dataset.nb } : null; });
+$('#nbs').addEventListener('pointerup', e => {
+  const d = delP; delP = null;
+  if (!d || d.id !== e.pointerId || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) return;
+  clearTimeout(delT); delT = setTimeout(() => { delT = 0; deleteNb(nbOf(d.nb)); }, 90);
 });
 const endSwipe = e => {
   const g = sw; if (!g || e.pointerId !== g.id) return;
   sw = null; g.r.classList.remove('drag');
   if (!g.on) return;
   swiped = Date.now();
-  const up = e.type === 'pointerup', full = up && g.at < -g.r.clientWidth * .65, open = up && g.at < -DELW / 2;
+  const open = e.type === 'pointerup' && g.at < -DELW / 2;
   g.r.classList.toggle('open', open); slide(g.r, open ? -DELW : 0);
-  if (full) deleteNb(nbOf(g.r.dataset.nb));
 };
 for (const t of ['pointerup', 'pointercancel']) $('#nbs').addEventListener(t, endSwipe);
 $('#nbs').addEventListener('click', e => {
   const r = e.target.closest('.swipe'); if (!r) return;
+  if (e.target.closest('.del')) { if (delT) { clearTimeout(delT); delT = 0; deleteNb(nbOf(r.dataset.nb)); } return; }
   if (Date.now() - swiped < 350) { e.preventDefault(); return; }
-  if (e.target.closest('.del')) { deleteNb(nbOf(r.dataset.nb)); return; }
   if (r.classList.contains('open')) { e.preventDefault(); closeSwipe(); }
 }, true);
 document.addEventListener('pointerdown', e => { if (!e.target.closest('#nbs')) closeSwipe(); });
